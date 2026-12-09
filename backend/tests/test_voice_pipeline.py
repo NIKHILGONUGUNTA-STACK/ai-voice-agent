@@ -1,0 +1,281 @@
+import json
+import struct
+import uuid
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import JSON, Text, TypeDecorator, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+from starlette.websockets import WebSocketDisconnect
+
+from app.config import Settings, get_settings
+from app.db.models import (
+    Account,
+    AuditEvent,
+    Confirmation,
+    Customer,
+    DebitCard,
+    Deposit,
+    Handoff,
+    KBChunk,
+    KBDocument,
+    Turn,
+)
+from app.db.models import (
+    Session as DbSession,
+)
+from app.db.session import get_db
+from app.kb.ingest import ingest_document
+from app.kb.providers import FakeEmbeddingProvider
+from app.main import app
+from app.voice.providers import FakeSTTProvider, FakeTTSProvider, STTResult
+from app.voice.vad import EnergyVAD
+from app.voice.ws import get_stt, get_tts
+
+
+class _JsonVec(TypeDecorator):
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return json.dumps(value) if value is not None else None
+
+    def process_result_value(self, value, dialect):
+        return json.loads(value) if value is not None else None
+
+
+def _pcm_tone(amplitude: int, samples: int = 320) -> bytes:
+    return struct.pack(f"<{samples}h", *([amplitude] * samples))
+
+
+def test_energy_vad_endpoints_after_silence():
+    vad = EnergyVAD(
+        frame_ms=20,
+        endpoint_silence_ms=60,
+        min_speech_ms=40,
+        energy_threshold=300.0,
+    )
+    speech = _pcm_tone(1000)
+    silence = _pcm_tone(0)
+
+    assert vad.process_frame(speech).in_speech is False  # 20ms < 40ms
+    assert vad.process_frame(speech).in_speech is True   # 40ms >= 40ms
+    assert vad.process_frame(silence).speech_ended is False
+    assert vad.process_frame(silence).speech_ended is False
+    ev = vad.process_frame(silence)
+    assert ev.speech_ended is True
+    assert ev.in_speech is False
+
+
+async def _make_app_db(tmp_path: Path):
+    db_file = tmp_path / "test.db"
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_file}",
+        connect_args={"check_same_thread": False},
+        poolclass=NullPool,
+    )
+    async with engine.begin() as conn:
+        KBChunk.__table__.c.embedding.type = _JsonVec()
+        for tbl in (
+            Customer.__table__,
+            Account.__table__,
+            Deposit.__table__,
+            DebitCard.__table__,
+            DbSession.__table__,
+            Turn.__table__,
+            Confirmation.__table__,
+            AuditEvent.__table__,
+            Handoff.__table__,
+            KBDocument.__table__,
+            KBChunk.__table__,
+        ):
+            for col in tbl.columns:
+                if col.type.__class__.__name__ == "JSONB":
+                    col.type = JSON()
+            await conn.run_sync(tbl.create)
+
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as db:
+        db.add_all([
+            Customer(
+                customer_id="C1",
+                cif_id="CIF1",
+                name="Riya Verma",
+                mobile="9876543210",
+                preferred_language="hinglish",
+            ),
+            Account(
+                account_id="C1_acct_1",
+                customer_id="C1",
+                account_number="111122223333",
+                last4="3333",
+                account_type="Digital",
+                balance=Decimal("42500.00"),
+                status="ACTIVE",
+            ),
+            DebitCard(
+                card_id="C1_dc_1",
+                customer_id="C1",
+                account_id="C1_acct_1",
+                last4="4455",
+                card_type="RuPay Platinum",
+                status="ACTIVE",
+                ecom_enabled=True,
+                pos_enabled=True,
+                atm_enabled=True,
+            ),
+        ])
+        await ingest_document(
+            db,
+            FakeEmbeddingProvider(),
+            doc_id="casa_td",
+            source_file="CASA_TD_KB.md",
+            product_type="savings_account",
+            text="# BSBDA\nBSBDA is a zero balance savings account with RuPay Classic debit card.\n",
+            effective_date=date(2026, 4, 23),
+        )
+        await db.commit()
+
+    rates_file = tmp_path / "rates.json"
+    rates_file.write_text(
+        json.dumps({
+            "as_of": "2026-04-23",
+            "rates": [{"product": "Fixed Deposit", "tenor": "1 year", "rate": "7.10%"}],
+        }),
+        encoding="utf-8",
+    )
+
+    test_settings = Settings(
+        rates_path=rates_file,
+        kb_data_dir=tmp_path,
+        kb_min_similarity=0.15,
+        endpoint_silence_ms=40,
+        vad_min_speech_ms=20,
+    )
+    return maker, test_settings
+
+
+async def test_otp_auth_flow_and_lockout(tmp_path: Path):
+    maker, test_settings = await _make_app_db(tmp_path)
+
+    async def override_db():
+        async with maker() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    try:
+        with TestClient(app) as client:
+            r_sess = client.post("/api/v1/sessions", json={"language": "hinglish"})
+            assert r_sess.status_code == 200
+            sid = r_sess.json()["data"]["session_id"]
+
+            r_start = client.post(
+                f"/api/v1/sessions/{sid}/auth/start",
+                json={"mobile": "9876543210"},
+            )
+            assert r_start.status_code == 200
+            otp = r_start.json()["data"]["simulated_sms_otp"]
+            assert r_start.json()["data"]["masked_mobile"] == "******3210"
+
+            # Verify valid OTP
+            r_ok = client.post(
+                f"/api/v1/sessions/{sid}/auth/verify",
+                json={"otp": otp},
+            )
+            assert r_ok.json()["data"]["auth_state"] == "AUTHENTICATED"
+
+            # Second session: 3 bad OTPs lock it
+            sid2 = client.post("/api/v1/sessions", json={"language": "en"}).json()["data"]["session_id"]
+            client.post(f"/api/v1/sessions/{sid2}/auth/start", json={"mobile": "9876543210"})
+            for _ in range(2):
+                r_bad = client.post(f"/api/v1/sessions/{sid2}/auth/verify", json={"otp": "000000"})
+                assert r_bad.json()["error"]["code"] == "INVALID_OTP"
+            r_lock = client.post(f"/api/v1/sessions/{sid2}/auth/verify", json={"otp": "000000"})
+            assert r_lock.json()["error"]["code"] == "SESSION_LOCKED"
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def test_ws_voice_pipeline_and_barge_in(tmp_path: Path):
+    maker, test_settings = await _make_app_db(tmp_path)
+    fake_stt = FakeSTTProvider([
+        STTResult(text="Zero balance account kaun sa hai?", language="hinglish", confidence=0.95)
+    ])
+    fake_tts = FakeTTSProvider(sample_rate=16000, frame_ms=20)
+
+    async def override_db():
+        async with maker() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_stt] = lambda: fake_stt
+    app.dependency_overrides[get_tts] = lambda: fake_tts
+
+    try:
+        with TestClient(app) as client:
+            r_sess = client.post("/api/v1/sessions", json={"language": "hinglish"})
+            data = r_sess.json()["data"]
+            sid = data["session_id"]
+            ws_url = data["ws_url"]
+
+            # Reject invalid token
+            with (
+                pytest.raises(WebSocketDisconnect),
+                client.websocket_connect(f"/api/v1/sessions/{sid}/audio?token=bad"),
+            ):
+                pass
+
+            with client.websocket_connect(ws_url) as ws:
+                ws.send_text(json.dumps({"type": "session.start", "lang_pref": "hinglish"}))
+                ready = json.loads(ws.receive_text())
+                assert ready["type"] == "session.ready"
+                assert "simulated" in ready["disclosure"].lower()
+
+                # Stream speech + silence frames to trigger VAD -> FakeSTT -> Orchestrator -> FakeTTS
+                ws.send_bytes(_pcm_tone(1200))
+                ws.send_bytes(_pcm_tone(0))
+                ws.send_bytes(_pcm_tone(0))
+
+                events = []
+                audio_bytes = 0
+                while True:
+                    msg = ws.receive()
+                    if "text" in msg and msg["text"] is not None:
+                        ev = json.loads(msg["text"])
+                        events.append(ev)
+                        if ev["type"] == "tts.end":
+                            break
+                    elif "bytes" in msg and msg["bytes"] is not None:
+                        audio_bytes += len(msg["bytes"])
+
+                types = [e["type"] for e in events]
+                assert "transcript.final" in types
+                assert "agent.text" in types
+                assert "tts.start" in types
+                assert audio_bytes > 0
+
+                agent_ev = next(e for e in events if e["type"] == "agent.text")
+                assert "BSBDA" in agent_ev["text"]
+
+                # Send barge_in for that turn and verify DB marks interrupted=True
+                ws.send_text(json.dumps({"type": "barge_in", "turn_id": agent_ev["turn_id"], "played_ms": 200}))
+                ws.send_text(json.dumps({"type": "session.end"}))
+                ended = json.loads(ws.receive_text())
+                assert ended["type"] == "session.ended"
+
+        async with maker() as db:
+            turns = list(
+                await db.scalars(
+                    select(Turn).where(Turn.session_id == uuid.UUID(sid), Turn.role == "assistant")
+                )
+            )
+            assert len(turns) == 1
+            assert turns[0].interrupted is True
+    finally:
+        app.dependency_overrides.clear()

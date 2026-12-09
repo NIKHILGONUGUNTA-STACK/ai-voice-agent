@@ -1,0 +1,231 @@
+"""WebSocket Voice Gateway implementing Section 6 audio + JSON event protocol."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.sessions import SIMULATED_DISCLOSURE
+from app.audit.writer import AuditEventType, AuditWriter
+from app.config import Settings, get_settings
+from app.db.models import Session as DbSession
+from app.db.session import get_db
+from app.runtime import build_orchestrator, verify_ws_token
+from app.voice.providers import (
+    STTProvider,
+    TTSProvider,
+    build_stt_provider,
+    build_tts_provider,
+)
+from app.voice.turn_manager import ActivePlayback, TurnLatency, TurnManager
+from app.voice.vad import EnergyVAD
+
+router = APIRouter(tags=["voice-ws"])
+
+
+def get_stt(settings: Settings = Depends(get_settings)) -> STTProvider:
+    return build_stt_provider(settings)
+
+
+def get_tts(settings: Settings = Depends(get_settings)) -> TTSProvider:
+    return build_tts_provider(settings)
+
+
+@router.websocket("/api/v1/sessions/{session_id}/audio")
+async def voice_websocket(
+    websocket: WebSocket,
+    session_id: uuid.UUID,
+    token: str = Query(default=""),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    stt: STTProvider = Depends(get_stt),
+    tts: TTSProvider = Depends(get_tts),
+) -> None:
+    if not verify_ws_token(session_id, token, settings.session_secret):
+        await websocket.close(code=4401, reason="Invalid or expired WS token")
+        return
+
+    sess = await db.scalar(select(DbSession).where(DbSession.session_id == session_id))
+    if sess is None:
+        await websocket.close(code=4404, reason="Session not found")
+        return
+
+    await websocket.accept()
+    orchestrator = build_orchestrator(db, settings)
+    turn_mgr = TurnManager(session_id=session_id, orchestrator=orchestrator)
+    vad = EnergyVAD(
+        frame_ms=settings.audio_frame_ms,
+        endpoint_silence_ms=settings.endpoint_silence_ms,
+        min_speech_ms=settings.vad_min_speech_ms,
+        energy_threshold=settings.vad_energy_threshold,
+    )
+    audio_buf = bytearray()
+
+    async def _send_json(payload: dict) -> None:
+        await websocket.send_text(json.dumps(payload))
+
+    async def _stream_tts(turn_id: int, text: str, lang: str, t_start: float, stt_ms: float, llm_ms: float) -> None:
+        playback = ActivePlayback(turn_id=turn_id, full_text=text)
+        turn_mgr.active_playback = playback
+        await _send_json({
+            "type": "tts.start",
+            "turn_id": turn_id,
+            "sample_rate": settings.audio_sample_rate,
+        })
+        tts_start = turn_mgr.start_timer()
+        first_chunk = True
+        first_audio_ms = 0.0
+        try:
+            async for chunk in tts.synthesize_stream(text, language=lang):
+                if playback.cancelled:
+                    break
+                if first_chunk:
+                    first_audio_ms = turn_mgr.elapsed_ms(tts_start)
+                    first_chunk = False
+                await websocket.send_bytes(chunk)
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            playback.cancelled = True
+            raise
+        finally:
+            await _send_json({"type": "tts.end", "turn_id": turn_id})
+            turn_mgr.latencies.append(
+                TurnLatency(
+                    turn_id=turn_id,
+                    stt_ms=stt_ms,
+                    llm_ms=llm_ms,
+                    tts_first_audio_ms=first_audio_ms,
+                    total_ttfa_ms=turn_mgr.elapsed_ms(t_start),
+                )
+            )
+
+    async def _process_user_text(user_text: str, lang: str | None, confidence: float, stt_ms: float, t_start: float) -> None:
+        # Refresh session auth_state from DB in case REST OTP verify updated it
+        await db.refresh(sess)
+        turn_id = turn_mgr.next_turn_id()
+        llm_t0 = turn_mgr.start_timer()
+        out = await orchestrator.handle_turn(
+            sess,
+            user_text,
+            language=lang,
+            confidence=confidence,
+        )
+        llm_ms = turn_mgr.elapsed_ms(llm_t0)
+        await db.commit()
+
+        for te in out.tool_events:
+            await _send_json({"type": "tool.event", "name": te["name"], "status": te["status"]})
+        if out.handoff:
+            await _send_json({
+                "type": "handoff.created",
+                "ref": out.handoff["handoff_ref"],
+                "department": out.handoff["department"],
+            })
+
+        await _send_json({
+            "type": "state.update",
+            "workflow_state": out.workflow_state,
+            "auth_state": sess.auth_state,
+        })
+        await _send_json({"type": "agent.text", "turn_id": turn_id, "text": out.text})
+
+        task = asyncio.create_task(
+            _stream_tts(turn_id, out.text, sess.language, t_start, stt_ms, llm_ms)
+        )
+        if turn_mgr.active_playback is not None:
+            turn_mgr.active_playback.task = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+
+            if "bytes" in msg and msg["bytes"] is not None:
+                frame = msg["bytes"]
+                audio_buf.extend(frame)
+                ev = vad.process_frame(frame)
+                if ev.speech_ended and len(audio_buf) > 0:
+                    t0 = turn_mgr.start_timer()
+                    stt_t0 = turn_mgr.start_timer()
+                    try:
+                        res = await asyncio.wait_for(
+                            stt.transcribe(bytes(audio_buf), language_hint=sess.language),
+                            timeout=settings.stt_timeout_s,
+                        )
+                    finally:
+                        audio_buf.clear()
+                    stt_ms = turn_mgr.elapsed_ms(stt_t0)
+                    await _send_json({
+                        "type": "transcript.final",
+                        "text": res.text,
+                        "lang": res.language,
+                        "confidence": res.confidence,
+                    })
+                    if res.confidence < settings.asr_min_confidence:
+                        await _send_json({
+                            "type": "agent.text",
+                            "turn_id": turn_mgr.next_turn_id(),
+                            "text": "I did not catch that clearly. Could you please repeat?",
+                        })
+                    else:
+                        await _process_user_text(res.text, res.language, res.confidence, stt_ms, t0)
+                continue
+
+            if "text" in msg and msg["text"] is not None:
+                data = json.loads(msg["text"])
+                ev_type = data.get("type")
+
+                if ev_type == "session.start":
+                    lang_pref = data.get("lang_pref", "en")
+                    if lang_pref in ("en", "hi", "hinglish"):
+                        sess.language = lang_pref
+                        await db.commit()
+                    await _send_json({
+                        "type": "session.ready",
+                        "session_id": str(session_id),
+                        "disclosure": SIMULATED_DISCLOSURE,
+                    })
+                elif ev_type == "text.input":
+                    t0 = turn_mgr.start_timer()
+                    text = str(data.get("text", "")).strip()
+                    if text:
+                        await _send_json({
+                            "type": "transcript.final",
+                            "text": text,
+                            "lang": sess.language,
+                            "confidence": 1.0,
+                        })
+                        await _process_user_text(text, sess.language, 1.0, 0.0, t0)
+                elif ev_type == "barge_in":
+                    b_turn = int(data.get("turn_id", 0))
+                    played_ms = int(data.get("played_ms", 0))
+                    await turn_mgr.handle_barge_in(db, turn_id=b_turn, played_ms=played_ms)
+                    await db.commit()
+                    vad.reset()
+                    audio_buf.clear()
+                elif ev_type == "session.end":
+                    sess.ended_at = datetime.now(UTC)
+                    sess.outcome = sess.workflow_state
+                    await AuditWriter(db).write(
+                        session_id=session_id,
+                        event_type=AuditEventType.CALL_ENDED,
+                        actor="caller",
+                        outcome=sess.workflow_state,
+                        correlation_id=str(uuid.uuid4()),
+                    )
+                    await db.commit()
+                    await _send_json({"type": "session.ended"})
+                    break
+    except WebSocketDisconnect:
+        pass
