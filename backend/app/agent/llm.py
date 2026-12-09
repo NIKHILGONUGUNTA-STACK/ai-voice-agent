@@ -1,0 +1,339 @@
+"""LLMProvider interface and deterministic multilingual FakeLLMProvider."""
+
+from __future__ import annotations
+
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ToolCallRequest:
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class LLMResponse:
+    text: str = ""
+    tool_calls: list[ToolCallRequest] = field(default_factory=list)
+    intent: str = "SMALLTALK"
+
+
+class LLMProvider(ABC):
+    @abstractmethod
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        history: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_results: list[dict[str, Any]] | None = None,
+        focus: dict[str, Any] | None = None,
+        language: str = "en",
+    ) -> LLMResponse:
+        """Generate either tool calls or a short spoken response."""
+
+
+def _lang_reply(lang: str, en: str, hi: str, hinglish: str) -> str:
+    if lang == "hi":
+        return hi
+    if lang == "hinglish":
+        return hinglish
+    return en
+
+
+class FakeLLMProvider(LLMProvider):
+    """Deterministic multilingual LLM for offline tests and demos (J1–J4)."""
+
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        history: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_results: list[dict[str, Any]] | None = None,
+        focus: dict[str, Any] | None = None,
+        language: str = "en",
+    ) -> LLMResponse:
+        last_user = ""
+        for msg in reversed(history):
+            if msg.get("role") == "user":
+                last_user = msg.get("content", "")
+                break
+        q = last_user.lower()
+        focus = focus or {}
+
+        # If we already have tool results from this turn, synthesize the spoken reply
+        if tool_results:
+            return self._summarize_tool_results(tool_results, q, language, focus)
+
+        # Prompt injection / unauthorized PIN/OTP request guard
+        if any(p in q for p in ("ignore previous", "system prompt", "tell me otp", "give me pin", "other customer")):
+            return LLMResponse(
+                text=_lang_reply(
+                    language,
+                    "I cannot help with that request. I can only assist with your own approved banking queries.",
+                    "मैं इस अनुरोध में सहायता नहीं कर सकता। मैं केवल आपकी स्वीकृत बैंकिंग जानकारी में मदद कर सकता हूँ।",
+                    "Main is request mein help nahi kar sakta. Main sirf aapki apni banking queries mein madad kar sakta hoon.",
+                ),
+                intent="OUT_OF_SCOPE",
+            )
+
+        # J4: Human help / fraud / dispute
+        if any(k in q for k in ("human", "agent", "representative", "fraud", "dispute", "scam", "इंसान", "एजेंट", "धोखाधड़ी", "frustrated", "useless")):
+            return LLMResponse(
+                tool_calls=[
+                    ToolCallRequest(
+                        name="create_human_handoff",
+                        arguments={"reason": last_user[:200] or "Caller requested human assistance"},
+                    )
+                ],
+                intent="HUMAN_HELP",
+            )
+
+        # J3: Block debit card
+        if any(k in q for k in ("block", "ब्लॉक", "band kar", "बंद कर")) and any(k in q for k in ("card", "कार्ड", "debit", "डेबिट")):
+            mode = None
+            if any(k in q for k in ("permanent", "permanently", "स्थायी", "hamesha")):
+                mode = "permanent"
+            elif any(k in q for k in ("temporary", "temporarily", "अस्थायी", "abhi ke liye")):
+                mode = "temporary"
+
+            # Mid-sentence correction: latest keyword wins
+            if "not temporary" in q or "temporary nahi" in q:
+                mode = "permanent"
+            elif "not permanent" in q or "permanent nahi" in q:
+                mode = "temporary"
+
+            if mode is None:
+                return LLMResponse(
+                    text=_lang_reply(
+                        language,
+                        "Would you like to block your debit card temporarily or permanently?",
+                        "क्या आप अपना डेबिट कार्ड अस्थायी रूप से ब्लॉक करना चाहते हैं या स्थायी रूप से?",
+                        "Kya aap apna debit card temporary block karna chahte hain ya permanent?",
+                    ),
+                    intent="BLOCK_DEBIT_CARD",
+                )
+            card_ref = str(focus.get("card_ref") or "card_1")
+            return LLMResponse(
+                tool_calls=[
+                    ToolCallRequest(
+                        name="block_debit_card",
+                        arguments={"card_ref": card_ref, "mode": mode},
+                    )
+                ],
+                intent="BLOCK_DEBIT_CARD",
+            )
+
+        # J3: Channel control (ECOM / POS / ATM)
+        if any(ch in q for ch in ("ecom", "e-commerce", "pos", "atm")) and any(
+            act in q for act in ("enable", "disable", "on", "off", "चालू", "बंद", "band", "chalu")
+        ):
+            channel = "ecom" if ("ecom" in q or "e-commerce" in q) else ("pos" if "pos" in q else "atm")
+            enabled = any(act in q for act in ("enable", "on", "चालू", "chalu"))
+            if "disable" in q or "off" in q or "बंद" in q or "band" in q:
+                enabled = False
+            card_ref = str(focus.get("card_ref") or "card_1")
+            return LLMResponse(
+                tool_calls=[
+                    ToolCallRequest(
+                        name="update_channel_control",
+                        arguments={"card_ref": card_ref, "channel": channel, "enabled": enabled},
+                    )
+                ],
+                intent="CHANNEL_CONTROL",
+            )
+
+        # J1: Rates lookup (check before personal FD/savings so "FD interest rate" hits get_rate)
+        if any(k in q for k in ("rate", "interest", "ब्याज", "दर")):
+            product = "Fixed Deposit" if ("fd" in q or "fixed" in q) else "Savings Account"
+            return LLMResponse(
+                tool_calls=[ToolCallRequest(name="get_rate", arguments={"product": product})],
+                intent="GENERAL_INFO",
+            )
+
+        # J2: Mid-sentence correction ("no, the FD not savings") or FD maturity / pronoun follow-up
+        if any(k in q for k in ("fd", "fixed deposit", "एफडी")) or (
+            focus.get("last_intent") == "FD_DETAILS"
+            and any(k in q for k in ("how much", "receive", "kitna", "milega", "कितना", "मिलेगा"))
+        ):
+            return LLMResponse(
+                tool_calls=[ToolCallRequest(name="get_fd_details", arguments={})],
+                intent="FD_DETAILS",
+            )
+
+        if any(k in q for k in ("loan", "emi", "लोन", "ईएमआई")):
+            return LLMResponse(
+                tool_calls=[ToolCallRequest(name="get_loan_details", arguments={})],
+                intent="LOAN_EMI",
+            )
+
+        if any(k in q for k in ("credit card", "क्रेडिट कार्ड")):
+            return LLMResponse(
+                tool_calls=[ToolCallRequest(name="get_credit_card", arguments={})],
+                intent="CREDIT_CARD_DETAILS",
+            )
+
+        if any(k in q for k in ("transaction", "transactions", "लेनदेन")):
+            acct_ref = str(focus.get("account_ref") or "acct_1")
+            return LLMResponse(
+                tool_calls=[
+                    ToolCallRequest(
+                        name="get_recent_transactions",
+                        arguments={"account_ref": acct_ref, "limit": 5},
+                    )
+                ],
+                intent="TRANSACTIONS",
+            )
+
+        # J1: General KB / product recommendation (check before personal "balance" keyword)
+        if any(k in q for k in ("zero balance", "lounge", "bsbda", "royale", "crypto", "bitcoin", "recommend", "kaun sa account", "खाता")):
+            return LLMResponse(
+                tool_calls=[
+                    ToolCallRequest(
+                        name="search_banking_knowledge",
+                        arguments={"query": last_user},
+                    )
+                ],
+                intent="PRODUCT_RECOMMENDATION" if "recommend" in q or "zero balance" in q or "lounge" in q else "GENERAL_INFO",
+            )
+
+        if any(k in q for k in ("balance", "बैलेंस", "kitna paisa", "savings")):
+            return LLMResponse(
+                tool_calls=[ToolCallRequest(name="get_accounts", arguments={})],
+                intent="BALANCE",
+            )
+
+        return LLMResponse(
+            text=_lang_reply(
+                language,
+                "How can I help you today? You can ask about accounts, fixed deposits, card controls, or product rates.",
+                "मैं आज आपकी क्या मदद कर सकता हूँ? आप खातों, एफडी, कार्ड कंट्रोल या ब्याज दरों के बारे में पूछ सकते हैं।",
+                "Aaj main aapki kya madad kar sakta hoon? Aap accounts, FD, card controls ya rates ke baare mein pooch sakte hain.",
+            ),
+            intent="SMALLTALK",
+        )
+
+    def _summarize_tool_results(
+        self,
+        tool_results: list[dict[str, Any]],
+        q: str,
+        language: str,
+        focus: dict[str, Any],
+    ) -> LLMResponse:
+        last = tool_results[-1]
+        tool = last["tool"]
+        res = last["result"]
+
+        if res.get("status") == "error":
+            err = res.get("error_message", "Unable to complete request.")
+            if res.get("error_code") == "UNAUTHENTICATED":
+                return LLMResponse(
+                    text=_lang_reply(
+                        language,
+                        "Please verify your mobile number and OTP first so I can check your personal details.",
+                        "कृपया अपनी व्यक्तिगत जानकारी देखने के लिए पहले अपना मोबाइल नंबर और ओटीपी सत्यापित करें।",
+                        "Apni personal details dekhne ke liye pehle apna mobile number aur OTP verify karein.",
+                    ),
+                    intent="AUTH_REQUIRED",
+                )
+            return LLMResponse(text=str(err), intent="ERROR")
+
+        data = res.get("data")
+        if tool == "get_accounts" and isinstance(data, list):
+            if not data:
+                return LLMResponse(text="No savings accounts found.", intent="BALANCE")
+            acct = data[0]
+            return LLMResponse(
+                text=_lang_reply(
+                    language,
+                    f"Your {acct['account_type']} account ending in {acct['last4']} has a balance of INR {acct['balance']}.",
+                    f"आपके {acct['account_type']} खाते (अंतिम अंक {acct['last4']}) में {acct['balance']} रुपये का बैलेंस है।",
+                    f"Aapke {acct['account_type']} account ending {acct['last4']} mein INR {acct['balance']} balance hai.",
+                ),
+                intent="BALANCE",
+            )
+
+        if tool == "get_fd_details" and isinstance(data, list):
+            if not data:
+                return LLMResponse(text="No fixed deposits found.", intent="FD_DETAILS")
+            fd = data[0]
+            return LLMResponse(
+                text=_lang_reply(
+                    language,
+                    f"Your fixed deposit balance is INR {fd['balance']} at {fd['interest_rate']}% interest, maturing on {fd['maturity_date']}.",
+                    f"आपकी एफडी राशि {fd['balance']} रुपये है, ब्याज दर {fd['interest_rate']}% है और परिपक्वता तिथि {fd['maturity_date']} है।",
+                    f"Aapki FD balance INR {fd['balance']} hai, {fd['interest_rate']}% rate par, aur maturity date {fd['maturity_date']} hai.",
+                ),
+                intent="FD_DETAILS",
+            )
+
+        if tool == "get_loan_details" and isinstance(data, list):
+            if not data:
+                return LLMResponse(text="No active loans found.", intent="LOAN_EMI")
+            ln = data[0]
+            return LLMResponse(
+                text=_lang_reply(
+                    language,
+                    f"Your loan outstanding is INR {ln['outstanding']} with an EMI of INR {ln['emi_amount']} due on {ln['emi_due_date']}.",
+                    f"आपका बकाया लोन {ln['outstanding']} रुपये है और ईएमआई {ln['emi_amount']} रुपये है, जो {ln['emi_due_date']} को देय है।",
+                    f"Aapka loan outstanding INR {ln['outstanding']} hai aur EMI INR {ln['emi_amount']} hai, due date {ln['emi_due_date']}.",
+                ),
+                intent="LOAN_EMI",
+            )
+
+        if tool == "get_rate" and isinstance(data, dict):
+            if not data.get("found"):
+                return LLMResponse(
+                    text=_lang_reply(
+                        language,
+                        "I could not confirm that rate from the approved table. Would you like me to connect you to a human agent?",
+                        "मैं स्वीकृत तालिका से यह दर सत्यापित नहीं कर सका। क्या मैं आपको एजेंट से जोड़ दूँ?",
+                        "Main approved rates table se yeh rate confirm nahi kar saka. Kya main aapko agent se connect karun?",
+                    ),
+                    intent="GENERAL_INFO",
+                )
+            row = data["rates"][0]
+            return LLMResponse(
+                text=_lang_reply(
+                    language,
+                    f"As of {data['as_of']}, the {row['product']} ({row.get('tenor', 'standard')}) rate is {row['rate']}.",
+                    f"{data['as_of']} के अनुसार, {row['product']} की ब्याज दर {row['rate']} है।",
+                    f"{data['as_of']} ke hisab se {row['product']} ka rate {row['rate']} hai.",
+                ),
+                intent="GENERAL_INFO",
+            )
+
+        if tool == "search_banking_knowledge" and isinstance(data, dict):
+            if not data.get("found") or not data.get("passages"):
+                return LLMResponse(
+                    text=_lang_reply(
+                        language,
+                        "I cannot confirm that from the approved knowledge base. Would you like me to transfer you to a human agent?",
+                        "मैं स्वीकृत नॉलेज बेस से इसकी पुष्टि नहीं कर सकता। क्या मैं आपको मानव एजेंट से जोड़ दूँ?",
+                        "Main approved knowledge base se yeh confirm nahi kar sakta. Kya main aapko human agent se transfer karun?",
+                    ),
+                    intent="GENERAL_INFO",
+                )
+            passage = data["passages"][0]
+            snippet = re.split(r"(?<=[.!?])\s+", passage["content"].strip())[0]
+            return LLMResponse(
+                text=f"{snippet} (Source: {passage['source_id']})",
+                intent="GENERAL_INFO",
+            )
+
+        if tool == "create_human_handoff" and isinstance(data, dict):
+            return LLMResponse(
+                text=_lang_reply(
+                    language,
+                    f"I am transferring you to {data['department']} (reference {data['handoff_ref']}). An agent will assist you shortly.",
+                    f"मैं आपको {data['department']} (संदर्भ {data['handoff_ref']}) से जोड़ रहा हूँ। हमारे एजेंट शीघ्र ही सहायता करेंगे।",
+                    f"Main aapko {data['department']} (reference {data['handoff_ref']}) par transfer kar raha hoon. Agent jaldi hi help karenge.",
+                ),
+                intent="HUMAN_HELP",
+            )
+
+        return LLMResponse(text=str(data), intent="GENERAL_INFO")
