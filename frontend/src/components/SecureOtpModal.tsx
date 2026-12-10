@@ -1,0 +1,135 @@
+import { useState } from "react";
+import { startAuth, verifyOtp } from "../api";
+
+interface Props {
+  sessionId: string;
+  open: boolean;
+  onClose: () => void;
+  onOtpIssued: (maskedMobile: string, otp: string) => void;
+  onVerified: () => void;
+}
+
+export function SecureOtpModal({
+  sessionId,
+  open,
+  onClose,
+  onOtpIssued,
+  onVerified,
+}: Props) {
+  const [mobile, setMobile] = useState("");
+  const [otp, setOtp] = useState("");
+  const [step, setStep] = useState<"mobile" | "otp">("mobile");
+  const [statusMsg, setStatusMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  if (!open) return null;
+
+  async function handleStartAuth() {
+    if (!mobile.trim()) return;
+    setBusy(true);
+    setStatusMsg("");
+    try {
+      const res = await startAuth(sessionId, mobile.trim());
+      if (res.error) {
+        setStatusMsg(res.error.message);
+      } else if (res.data) {
+        onOtpIssued(res.data.masked_mobile, res.data.simulated_sms_otp);
+        setStep("otp");
+        setStatusMsg(`OTP sent to ${res.data.masked_mobile}. Check Simulated SMS panel.`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerify() {
+    if (otp.length < 4) return;
+    setBusy(true);
+    setStatusMsg("");
+    try {
+      const res = await verifyOtp(sessionId, otp);
+      if (res.error) {
+        setStatusMsg(res.error.message);
+        setOtp("");
+      } else if (res.data?.auth_state === "AUTHENTICATED") {
+        onVerified();
+        setOtp("");
+        setStep("mobile");
+        onClose();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function pressDigit(d: string) {
+    if (otp.length < 6) {
+      setOtp((prev) => prev + d);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Secure Verification">
+      <div className="modal-card">
+        <div className="modal-header">
+          <h3>Secure Verification (REST Only)</h3>
+          <button type="button" className="btn-secondary" onClick={onClose}>
+            Close
+          </button>
+        </div>
+
+        <p className="muted">
+          OTP digits post directly to the REST API and never pass through voice, STT, or the LLM.
+        </p>
+
+        {step === "mobile" ? (
+          <div className="stack">
+            <label htmlFor="mobile-input">Registered Mobile Number</label>
+            <input
+              id="mobile-input"
+              type="tel"
+              value={mobile}
+              onChange={(e) => setMobile(e.target.value)}
+              placeholder="Enter 10-digit mobile"
+            />
+            <button type="button" className="btn-primary" disabled={busy} onClick={handleStartAuth}>
+              {busy ? "Sending..." : "Send Verification OTP"}
+            </button>
+          </div>
+        ) : (
+          <div className="stack">
+            <div className="otp-display" aria-live="polite">
+              {otp.replace(/./g, "*") || "Enter 6-digit OTP"}
+            </div>
+            <div className="keypad-grid">
+              {["1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0", "Back"].map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    if (key === "Clear") setOtp("");
+                    else if (key === "Back") setOtp((p) => p.slice(0, -1));
+                    else pressDigit(key);
+                  }}
+                >
+                  {key}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || otp.length < 4}
+              onClick={handleVerify}
+            >
+              {busy ? "Verifying..." : "Verify OTP"}
+            </button>
+          </div>
+        )}
+
+        {statusMsg && <p className="status-note">{statusMsg}</p>}
+      </div>
+    </div>
+  );
+}
