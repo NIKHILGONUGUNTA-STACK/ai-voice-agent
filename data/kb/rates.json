@@ -1,0 +1,15 @@
+{
+  "as_of": "2026-04-23",
+  "rates": [
+    { "product": "Savings Account", "tenor": "Up to INR 1 Lakh", "rate": "3.00% p.a." },
+    { "product": "Savings Account", "tenor": "Above INR 1 Lakh", "rate": "3.50% p.a." },
+    { "product": "Fixed Deposit", "tenor": "7 days to 90 days", "rate": "4.50% p.a." },
+    { "product": "Fixed Deposit", "tenor": "91 days to 180 days", "rate": "5.50% p.a." },
+    { "product": "Fixed Deposit", "tenor": "1 year", "rate": "7.10% p.a." },
+    { "product": "Fixed Deposit", "tenor": "2 years to 3 years", "rate": "7.25% p.a." },
+    { "product": "Fixed Deposit", "tenor": "5 years", "rate": "7.00% p.a." },
+    { "product": "Home Loan", "tenor": "Floating", "rate": "8.65% p.a. onwards" },
+    { "product": "Personal Loan", "tenor": "12 to 60 months", "rate": "11.25% p.a. onwards" },
+    { "product": "Auto Loan", "tenor": "12 to 84 months", "rate": "9.15% p.a. onwards" }
+  ]
+}

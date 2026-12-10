@@ -143,3 +143,14 @@ def test_import_rejects_unknown_transaction_account(tmp_path: Path):
 
     with pytest.raises(ValueError, match="unknown account_number"):
         import_workbook(xlsx, db, strict_counts=False)
+
+
+def test_generated_synthetic_workbook_strict_import():
+    xlsx = Path(__file__).resolve().parents[2] / "data" / "raw" / "Inbound_Voice_Agent_Dummy_Data.xlsx"
+    assert xlsx.exists()
+    db = _sqlite_session()
+    stats = import_workbook(xlsx, db, strict_counts=True)
+    assert stats.customers == 100
+    assert stats.transactions == 1742
+    assert stats.debit_cards == 100
+    assert stats.accounts >= 100
