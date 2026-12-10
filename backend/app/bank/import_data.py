@@ -226,6 +226,7 @@ def import_workbook(
                 preferred_language=pref_lang,
             )
         )
+        db.flush()
         customers_count += 1
 
         primary_acct_id: str | None = None
@@ -274,6 +275,7 @@ def import_workbook(
                     status="ACTIVE",
                 )
             )
+            db.flush()
             acct_number_to_id[acct_num_str] = acct_id
             acct_id_to_type[acct_id] = acct_type
             if primary_acct_id is None:
