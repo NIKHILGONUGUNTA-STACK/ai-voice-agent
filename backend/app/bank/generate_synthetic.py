@@ -27,12 +27,20 @@ LAST_NAMES = [
 ACCOUNT_TYPES = list(ACCOUNT_TO_DEBIT_CARD.keys())
 LANGUAGES = ["en", "hi", "hinglish"]
 TX_DESCRIPTIONS = [
-    ("UPI Payment - Groceries", "DEBIT"),
-    ("NEFT Salary Credit", "CREDIT"),
-    ("ATM Cash Withdrawal", "DEBIT"),
-    ("Online Shopping ECOM", "DEBIT"),
-    ("IMPS Transfer Received", "CREDIT"),
-    ("Utility Bill AutoPay", "DEBIT"),
+    ("UPI/SWIGGY/ORDER-4821", "DEBIT", 240, 1450),
+    ("UPI/ZOMATO/FOOD-9182", "DEBIT", 180, 1200),
+    ("UPI/BIGBASKET/GROC-3019", "DEBIT", 650, 4200),
+    ("NEFT/SALARY/TECHCORP INDIA", "CREDIT", 42000, 135000),
+    ("ATM/WDL/HDFC-MUMBAI-04", "DEBIT", 1000, 10000),
+    ("POS/RELIANCE SMART/POS882", "DEBIT", 450, 5800),
+    ("ECS/AIRTEL POSTPAID BILL", "DEBIT", 499, 1499),
+    ("IMPS/RENT/LANDLORD-7721", "DEBIT", 12000, 32000),
+    ("UPI/AMAZON PAY/ECOM-5510", "DEBIT", 350, 8900),
+    ("IMPS/FREELANCE-PAYOUT", "CREDIT", 5500, 28000),
+    ("UPI/BESCOM/ELECTRICITY", "DEBIT", 850, 4600),
+    ("POS/APOLLO PHARMACY/MED", "DEBIT", 220, 2400),
+    ("NEFT/DIVIDEND/MF-REDEMP", "CREDIT", 1200, 15000),
+    ("UPI/IRCTC/RAIL-TICKET", "DEBIT", 480, 3400),
 ]
 
 
@@ -176,9 +184,9 @@ def generate_excel(out_path: Path, *, seed: int = 42) -> Path:
     base_date = date(2026, 4, 20)
     for t_idx in range(1742):
         acct_num = all_accounts[t_idx % len(all_accounts)]
-        desc, direction = TX_DESCRIPTIONS[t_idx % len(TX_DESCRIPTIONS)]
-        t_date = base_date - timedelta(days=t_idx % 30)
-        amt = f"{rng.randint(150, 25000)}.{rng.randint(0, 99):02d}"
+        desc, direction, min_amt, max_amt = TX_DESCRIPTIONS[t_idx % len(TX_DESCRIPTIONS)]
+        t_date = base_date - timedelta(days=rng.randint(0, 45))
+        amt = f"{rng.randint(min_amt, max_amt)}.{rng.randint(0, 99):02d}"
         tx.append([acct_num, t_date, desc, direction, amt])
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

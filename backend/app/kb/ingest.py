@@ -113,3 +113,25 @@ async def ingest_directory(
             effective_date=effective_date,
         )
     return counts
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    from app.config import get_settings
+    from app.db.session import AsyncSessionLocal
+    from app.kb.providers import FakeEmbeddingProvider
+
+    async def _run() -> None:
+        settings = get_settings()
+        async with AsyncSessionLocal() as db:
+            res = await ingest_directory(
+                db,
+                FakeEmbeddingProvider(),
+                settings.kb_data_dir,
+                effective_date=date(2026, 4, 23),
+            )
+            await db.commit()
+            print(f"Ingested KB documents: {res}")
+
+    asyncio.run(_run())
