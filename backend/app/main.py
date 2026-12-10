@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.analytics import router as analytics_router
 from app.api.sessions import router as sessions_router
 from app.config import get_settings
 from app.voice.ws import router as voice_ws_router
@@ -19,6 +20,7 @@ app.add_middleware(
 )
 
 app.include_router(sessions_router)
+app.include_router(analytics_router)
 app.include_router(voice_ws_router)
 
 

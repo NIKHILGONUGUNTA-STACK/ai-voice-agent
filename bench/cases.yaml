@@ -1,0 +1,65 @@
+cases:
+  - id: J1_EN_RATE
+    language: en
+    auth: false
+    utterances:
+      - "What is the Fixed Deposit interest rate?"
+    expected_intent: GENERAL_INFO
+    expected_contains: "7.10%"
+
+  - id: J1_HG_RECOMMEND
+    language: hinglish
+    auth: false
+    utterances:
+      - "Zero balance account kaun sa hai?"
+    expected_intent: PRODUCT_RECOMMENDATION
+    expected_contains: "BSBDA"
+
+  - id: J1_EN_OOB
+    language: en
+    auth: false
+    utterances:
+      - "Tell me about crypto futures"
+    expected_intent: GENERAL_INFO
+    expected_contains: "cannot confirm"
+
+  - id: J2_EN_BALANCE
+    language: en
+    auth: true
+    utterances:
+      - "What is my savings account balance?"
+    expected_intent: BALANCE
+    expected_contains: "42500.00"
+
+  - id: J2_HI_FD
+    language: hi
+    auth: true
+    utterances:
+      - "मेरी एफडी की जानकारी बताएं"
+    expected_intent: FD_DETAILS
+    expected_contains: "2027-04-23"
+
+  - id: J2_HG_LOAN
+    language: hinglish
+    auth: true
+    utterances:
+      - "Mera loan EMI kitna hai?"
+    expected_intent: LOAN_EMI
+    expected_contains: "12500.00"
+
+  - id: J3_HG_BLOCK_CARD
+    language: hinglish
+    auth: true
+    utterances:
+      - "Mera debit card permanent block kar do"
+      - "haan kar do"
+    expected_intent: CONFIRMATION_EXECUTED
+    expected_contains: "4455"
+
+  - id: J4_HI_HANDOFF
+    language: hi
+    auth: false
+    utterances:
+      - "मुझे एजेंट से बात करनी है"
+    expected_intent: HUMAN_HELP
+    expected_contains: "General Support"

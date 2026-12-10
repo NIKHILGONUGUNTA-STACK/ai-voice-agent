@@ -322,7 +322,7 @@ class FakeLLMProvider(LLMProvider):
             snippet = re.split(r"(?<=[.!?])\s+", passage["content"].strip())[0]
             return LLMResponse(
                 text=f"{snippet} (Source: {passage['source_id']})",
-                intent="GENERAL_INFO",
+                intent="",
             )
 
         if tool == "create_human_handoff" and isinstance(data, dict):
