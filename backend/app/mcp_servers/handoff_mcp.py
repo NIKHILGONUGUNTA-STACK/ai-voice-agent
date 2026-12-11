@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config_loader import load_routing_rules
 from app.db.models import Handoff
 from app.db.session import AsyncSessionLocal
 
@@ -16,17 +17,19 @@ mcp = MCPServer("handoff-mcp")
 
 def route_department(reason: str, department_hint: str | None = None) -> str:
     text = f"{department_hint or ''} {reason}".lower()
-    if any(k in text for k in ("fraud", "unauthorised", "unauthorized", "dispute", "scam")):
-        return "Fraud and Disputes"
-    if any(k in text for k in ("card", "debit", "credit", "ecom", "pos", "atm")):
-        return "Card Services"
-    if any(k in text for k in ("loan", "emi", "mortgage")):
-        return "Loan Support"
-    if any(k in text for k in ("account", "savings", "fd", "deposit", "balance")):
-        return "Account Services"
-    if any(k in text for k in ("mutual fund", "mf", "insurance", "hi", "li", "wealth")):
-        return "Wealth and Insurance"
-    return "General Support"
+    cfg = load_routing_rules()
+    for rule in cfg.get("routes", []):
+        if any(str(kw).lower() in text for kw in rule.get("keywords", [])):
+            return str(rule["department"])
+    return str(cfg.get("default_department", "General Support"))
+
+
+def is_priority_department(department: str) -> bool:
+    cfg = load_routing_rules()
+    for rule in cfg.get("routes", []):
+        if str(rule.get("department")) == department:
+            return bool(rule.get("priority", False))
+    return False
 
 
 async def create_handoff_record(
@@ -54,7 +57,7 @@ async def create_handoff_record(
     return {
         "handoff_ref": handoff_id,
         "department": dept,
-        "priority": dept == "Fraud and Disputes",
+        "priority": is_priority_department(dept),
         "status": "OPEN",
     }
 

@@ -1,0 +1,15 @@
+readback:
+  block_debit_card: "Main debit card ending {last4} ko {mode} block karne ja raha hoon. Kya main aage badhun?"
+  update_channel_control: "Main debit card ending {last4} par {channel} {action} karne ja raha hoon. Kya main aage badhun?"
+action_labels:
+  enable: "enable"
+  disable: "disable"
+  temporary: "temporary"
+  permanent: "permanent"
+executed:
+  block_debit_card: "Aapka debit card ending {last4} {mode} block kar diya gaya hai."
+  update_channel_control: "Aapke debit card ending {last4} par {channel} {action} kar diya gaya hai."
+cancelled: "Theek hai, maine yeh request cancel kar di hai. Kya main aapki koi aur madad kar sakta hoon?"
+security_warning: "Kripya apna PIN, OTP, CVV ya poora card number bolkar na batayein. Zaroorat hone par screen keypad use karein."
+guard_unconfirmed: "Main yeh action abhi verify nahi kar paya. Kripya confirm karein ya main aapko agent se connect kar sakta hoon."
+service_fallback: "Mujhe abhi assistant service se connect karne mein problem ho rahi hai. Kya main aapko human agent se connect karun?"

@@ -1,0 +1,15 @@
+readback:
+  block_debit_card: "I am about to {mode}ly block your debit card ending in {last4}. Should I proceed?"
+  update_channel_control: "I am about to {action} {channel} on your debit card ending in {last4}. Should I proceed?"
+action_labels:
+  enable: "enable"
+  disable: "disable"
+  temporary: "temporary"
+  permanent: "permanent"
+executed:
+  block_debit_card: "Your debit card ending in {last4} has been {mode}ly blocked."
+  update_channel_control: "{channel} on your debit card ending in {last4} has been {action}d."
+cancelled: "Okay, I have cancelled that request. Is there anything else I can help you with?"
+security_warning: "Please do not speak your PIN, OTP, CVV, or full card number. Use the secure on-screen keypad when requested."
+guard_unconfirmed: "I could not verify that action yet. Please confirm first, or I can connect you to a human agent."
+service_fallback: "I am having trouble reaching the assistant service right now. Would you like me to connect you to a human agent?"

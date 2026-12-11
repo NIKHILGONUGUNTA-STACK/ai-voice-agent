@@ -1,0 +1,10 @@
+sensitive_writes:
+  reject_if_card_status: "BLOCKED"
+  reject_if_block_mode: "permanent"
+  allowed_block_modes:
+    - temporary
+    - permanent
+  allowed_channels:
+    - ecom
+    - pos
+    - atm

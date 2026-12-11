@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from app.config_loader import get_message
 from app.policy.masking import contains_long_digit_run, redact_digits
 
 _SUCCESS_CLAIM_PATTERNS = [
@@ -14,6 +15,9 @@ _SUCCESS_CLAIM_PATTERNS = [
     re.compile(r"\b(?:block|disable|enable)\s+kar\s+diya\b", re.IGNORECASE),
 ]
 
+_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_CURRENCY_AMOUNT = re.compile(r"\b\d+\.\d{2}\b")
+
 
 @dataclass(frozen=True)
 class GuardResult:
@@ -22,29 +26,18 @@ class GuardResult:
     reason: str | None = None
 
 
-_ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-_CURRENCY_AMOUNT = re.compile(r"\b\d+\.\d{2}\b")
-
-
 def output_guard(
     text: str,
     *,
     write_executed_this_turn: bool,
     language: str = "en",
 ) -> GuardResult:
-    # 1. Block unconfirmed success claims
     if not write_executed_this_turn:
         for pat in _SUCCESS_CLAIM_PATTERNS:
             if pat.search(text):
-                if language == "hi":
-                    fallback = "मैं यह कार्रवाई अभी सत्यापित नहीं कर पाया। कृपया पुष्टि के बाद पुनः प्रयास करें या मैं आपको एजेंट से जोड़ सकता हूँ।"
-                elif language == "hinglish":
-                    fallback = "Main yeh action abhi verify nahi kar paya. Kripya confirm karein ya main aapko agent se connect kar sakta hoon."
-                else:
-                    fallback = "I could not verify that action yet. Please confirm first, or I can connect you to a human agent."
+                fallback = get_message(language, "guard_unconfirmed")
                 return GuardResult(text=fallback, blocked=True, reason="unconfirmed_success_claim")
 
-    # 2. Mask any long digit runs (5+ digits), ignoring formatted ISO dates and decimal currency amounts
     sanitized_for_check = _CURRENCY_AMOUNT.sub("", _ISO_DATE.sub("", text))
     if contains_long_digit_run(sanitized_for_check, min_digits=5):
         return GuardResult(

@@ -1,9 +1,11 @@
-"""Constrained confirmation classifier for English, Hindi, and Hinglish."""
+"""Constrained confirmation classifier driven by config/locales/*/confirmation.yaml."""
 
 from __future__ import annotations
 
 import re
 from enum import StrEnum
+
+from app.config_loader import load_all_confirmation_phrases
 
 
 class ConfirmationVerdict(StrEnum):
@@ -12,73 +14,16 @@ class ConfirmationVerdict(StrEnum):
     OTHER = "OTHER"
 
 
-_CONFIRM_PHRASES = (
-    "yes",
-    "yeah",
-    "yep",
-    "confirm",
-    "confirmed",
-    "proceed",
-    "go ahead",
-    "do it",
-    "ok",
-    "okay",
-    "sure",
-    "haan",
-    "haanji",
-    "hanji",
-    "ha",
-    "kar do",
-    "kardo",
-    "kar dijiye",
-    "theek hai",
-    "thik hai",
-    "aage badho",
-    "हाँ",
-    "हां",
-    "जी",
-    "कर दो",
-    "कर दीजिए",
-    "ठीक है",
-    "आगे बढ़ो",
-)
-
-_DENY_PHRASES = (
-    "no",
-    "nope",
-    "cancel",
-    "stop",
-    "don't",
-    "do not",
-    "abort",
-    "nahi",
-    "nahin",
-    "na",
-    "mat",
-    "mat karo",
-    "ruko",
-    "ruk jao",
-    "नहीं",
-    "मत करो",
-    "रुको",
-    "रद्द",
-)
-
-
 def classify_confirmation(text: str) -> ConfirmationVerdict:
     norm = re.sub(r"[^\w\s\u0900-\u097F']", " ", text.lower()).strip()
     if not norm:
         return ConfirmationVerdict.OTHER
 
+    confirm_phrases, deny_phrases = load_all_confirmation_phrases()
     tokens = set(norm.split())
-    has_deny = any(
-        (p in norm if " " in p else p in tokens) for p in _DENY_PHRASES
-    )
-    has_confirm = any(
-        (p in norm if " " in p else p in tokens) for p in _CONFIRM_PHRASES
-    )
+    has_deny = any((p in norm if " " in p else p in tokens) for p in deny_phrases)
+    has_confirm = any((p in norm if " " in p else p in tokens) for p in confirm_phrases)
 
-    # Negation always wins or forces re-ask if ambiguous
     if has_deny and has_confirm:
         return ConfirmationVerdict.OTHER
     if has_deny:

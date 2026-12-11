@@ -1,0 +1,17 @@
+default_department: General Support
+routes:
+  - department: Fraud and Disputes
+    priority: true
+    keywords: ["fraud", "unauthorised", "unauthorized", "dispute", "scam"]
+  - department: Card Services
+    priority: false
+    keywords: ["card", "debit", "credit", "ecom", "pos", "atm"]
+  - department: Loan Support
+    priority: false
+    keywords: ["loan", "emi", "mortgage"]
+  - department: Account Services
+    priority: false
+    keywords: ["account", "savings", "fd", "deposit", "balance"]
+  - department: Wealth and Insurance
+    priority: false
+    keywords: ["mutual fund", "mf", "insurance", "hi", "li", "wealth"]

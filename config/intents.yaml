@@ -1,0 +1,24 @@
+intents:
+  - GENERAL_INFO
+  - PRODUCT_RECOMMENDATION
+  - BALANCE
+  - FD_DETAILS
+  - LOAN_EMI
+  - CREDIT_CARD_DETAILS
+  - TRANSACTIONS
+  - RELATIONSHIP_SUMMARY
+  - DEBIT_CARD_STATUS
+  - BLOCK_DEBIT_CARD
+  - CHANNEL_CONTROL
+  - HUMAN_HELP
+  - SMALLTALK
+  - OUT_OF_SCOPE
+entities:
+  - account_ref
+  - card_ref
+  - channel
+  - enable_or_disable
+  - block_mode
+  - loan_ref
+  - time_range
+  - product_type

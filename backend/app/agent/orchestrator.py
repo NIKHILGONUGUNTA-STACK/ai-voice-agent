@@ -10,10 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.confirmation import ConfirmationVerdict, classify_confirmation
 from app.agent.guard import output_guard
-from app.agent.llm import LLMProvider, _lang_reply
+from app.agent.llm import LLMProvider
 from app.agent.prompts import build_system_prompt
 from app.agent.state import WorkflowState, transition_state
 from app.audit.writer import AuditEventType, AuditWriter
+from app.config_loader import get_message
 from app.db.models import Session as DbSession
 from app.db.models import Turn
 from app.policy.gateway import PolicyGateway
@@ -111,12 +112,7 @@ class Orchestrator:
         ctx.history.append({"role": "user", "content": redacted_user})
 
         if digits_were_redacted:
-            warn_text = _lang_reply(
-                lang,
-                "Please do not speak your PIN, OTP, CVV, or full card number. Use the secure on-screen keypad when requested.",
-                "कृपया अपना पिन, ओटीपी, सीवीवी या पूरा कार्ड नंबर बोलकर न बताएं। आवश्यकता होने पर स्क्रीन कीपैड का उपयोग करें।",
-                "Kripya apna PIN, OTP, CVV ya poora card number bolkar na batayein. Zaroorat hone par screen keypad use karein.",
-            )
+            warn_text = get_message(lang, "security_warning")
             self.db.add(
                 Turn(
                     session_id=session.session_id,
@@ -159,21 +155,21 @@ class Orchestrator:
                     )
                     last4 = exec_res.data.get("last4", "****")
                     if pending.tool == "block_debit_card":
-                        mode = exec_res.data.get("block_mode", "temporary")
-                        reply_text = _lang_reply(
-                            lang,
-                            f"Your debit card ending in {last4} has been {mode}ly blocked.",
-                            f"आपका डेबिट कार्ड (अंतिम अंक {last4}) सफलतापूर्वक ब्लॉक कर दिया गया है।",
-                            f"Aapka debit card ending {last4} {mode} block kar diya gaya hai.",
+                        mode_raw = str(exec_res.data.get("block_mode", "temporary"))
+                        mode_lbl = get_message(lang, f"action_labels.{mode_raw}") or mode_raw
+                        reply_text = get_message(
+                            lang, "executed.block_debit_card", last4=last4, mode=mode_lbl
                         )
                     else:
                         ch = str(pending.args.get("channel", "")).upper()
-                        st_word = "enabled" if pending.args.get("enabled") else "disabled"
-                        reply_text = _lang_reply(
+                        act_key = "enable" if pending.args.get("enabled") else "disable"
+                        act_lbl = get_message(lang, f"action_labels.{act_key}") or act_key
+                        reply_text = get_message(
                             lang,
-                            f"{ch} on your debit card ending in {last4} has been {st_word}.",
-                            f"आपके डेबिट कार्ड (अंतिम अंक {last4}) पर {ch} अपडेट कर दिया गया है।",
-                            f"Aapke debit card ending {last4} par {ch} {st_word} kar diya gaya hai.",
+                            "executed.update_channel_control",
+                            last4=last4,
+                            channel=ch,
+                            action=act_lbl,
                         )
                     tool_events.append({"name": pending.tool, "status": "ok"})
                 else:
@@ -196,19 +192,14 @@ class Orchestrator:
                     correlation_id=corr_id,
                     detail={"tool": pending.tool},
                 )
-                reply_text = _lang_reply(
-                    lang,
-                    "Okay, I have cancelled that request. Is there anything else I can help you with?",
-                    "ठीक है, मैंने यह अनुरोध रद्द कर दिया है। क्या मैं आपकी कोई और मदद कर सकता हूँ?",
-                    "Theek hai, maine yeh request cancel kar di hai. Kya main aapki koi aur madad kar sakta hoon?",
-                )
+                reply_text = get_message(lang, "cancelled")
                 intent = "CONFIRMATION_CANCELLED"
             else:
                 reply_text = pending.readback_text
                 intent = "CONFIRMATION_RETRY"
         else:
             # Standard LLM + PolicyGateway loop (bounded to 4 tool steps per turn)
-            sys_prompt = build_system_prompt(lang, disclosure_spoken=ctx.disclosure_spoken)
+            prompt_ver, sys_prompt = build_system_prompt(lang, disclosure_spoken=ctx.disclosure_spoken)
             ctx.disclosure_spoken = True
             tool_results: list[dict[str, Any]] = []
             intent = "GENERAL_INFO"
@@ -278,20 +269,19 @@ class Orchestrator:
                         break
                 else:
                     if not reply_text:
-                        reply_text = _lang_reply(
-                            lang,
-                            "I need a moment to check further. Would you like me to connect you to a human agent?",
-                            "मुझे इसकी आगे जाँच करने के लिए थोड़ा समय चाहिए। क्या मैं आपको एजेंट से जोड़ दूँ?",
-                            "Mujhe iski aage jaanch karne ke liye thoda samay chahiye. Kya main aapko agent se connect karun?",
-                        )
+                        reply_text = get_message(lang, "service_fallback")
             except Exception:  # noqa: BLE001 - fail safe to human handoff offer on provider outage
-                reply_text = _lang_reply(
-                    lang,
-                    "I am having trouble reaching the assistant service right now. Would you like me to connect you to a human agent?",
-                    "मुझे अभी सहायक सेवा से जुड़ने में समस्या हो रही है। क्या मैं आपको मानव एजेंट से जोड़ दूँ?",
-                    "Mujhe abhi assistant service se connect karne mein problem ho rahi hai. Kya main aapko human agent se connect karun?",
-                )
+                reply_text = get_message(lang, "service_fallback")
                 intent = "SERVICE_FALLBACK"
+
+            await self.audit.write(
+                session_id=session.session_id,
+                event_type=AuditEventType.INTENT_RECOGNISED,
+                actor="orchestrator",
+                outcome="SUCCESS",
+                correlation_id=corr_id,
+                detail={"intent": intent, "prompt_version": prompt_ver},
+            )
 
             ctx.focus["last_intent"] = intent
 

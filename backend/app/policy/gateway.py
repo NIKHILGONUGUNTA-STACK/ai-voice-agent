@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.writer import AuditEventType, AuditWriter
 from app.bank.service import BankNotFoundError, BankPolicyError, MockBankService
+from app.config_loader import get_message, load_policy_rules
 from app.db.models import Session as DbSession
 from app.policy.registry import TOOLS, ToolClass
 from app.policy.tokens import (
@@ -39,45 +40,23 @@ class GatewayResult:
 
 
 def render_readback(tool: str, args: dict[str, Any], last4: str, lang: str) -> str:
-    """Deterministic read-back template in caller language (never LLM-generated)."""
+    """Deterministic read-back template loaded from config/locales/<lang>/messages.yaml."""
     lang_norm = (lang or "en").lower()
     if tool == "block_debit_card":
-        mode = args["mode"]
-        if lang_norm == "hi":
-            mode_hi = "अस्थायी" if mode == "temporary" else "स्थायी"
-            return (
-                f"मैं {last4} पर समाप्त होने वाले डेबिट कार्ड को {mode_hi} रूप से ब्लॉक करने जा रहा हूँ। "
-                "क्या मैं आगे बढ़ूँ?"
-            )
-        if lang_norm == "hinglish":
-            return (
-                f"Main debit card ending {last4} ko {mode} block karne ja raha hoon. "
-                "Kya main aage badhun?"
-            )
-        return (
-            f"I am about to {mode}ly block your debit card ending in {last4}. "
-            "Should I proceed?"
-        )
+        mode_raw = str(args["mode"])
+        mode_label = get_message(lang_norm, f"action_labels.{mode_raw}") or mode_raw
+        return get_message(lang_norm, "readback.block_debit_card", last4=last4, mode=mode_label)
 
     if tool == "update_channel_control":
         channel = str(args["channel"]).upper()
-        enabled = bool(args["enabled"])
-        if lang_norm == "hi":
-            act_hi = "चालू" if enabled else "बंद"
-            return (
-                f"मैं {last4} पर समाप्त होने वाले डेबिट कार्ड पर {channel} सेवा {act_hi} करने जा रहा हूँ। "
-                "क्या मैं आगे बढ़ूँ?"
-            )
-        if lang_norm == "hinglish":
-            act_hg = "enable" if enabled else "disable"
-            return (
-                f"Main debit card ending {last4} par {channel} {act_hg} karne ja raha hoon. "
-                "Kya main aage badhun?"
-            )
-        act_en = "enable" if enabled else "disable"
-        return (
-            f"I am about to {act_en} {channel} on your debit card ending in {last4}. "
-            "Should I proceed?"
+        action_key = "enable" if bool(args["enabled"]) else "disable"
+        action_label = get_message(lang_norm, f"action_labels.{action_key}") or action_key
+        return get_message(
+            lang_norm,
+            "readback.update_channel_control",
+            last4=last4,
+            channel=channel,
+            action=action_label,
         )
 
     raise GatewayError("INVALID_TOOL", f"No readback template for {tool}")
@@ -281,7 +260,11 @@ class PolicyGateway:
             )
             return GatewayResult(status="error", error_code="NOT_FOUND", error_message=str(exc))
 
-        if card.status == "BLOCKED" and card.block_mode == "permanent":
+        policy = load_policy_rules().get("sensitive_writes", {})
+        if (
+            card.status == policy.get("reject_if_card_status", "BLOCKED")
+            and card.block_mode == policy.get("reject_if_block_mode", "permanent")
+        ):
             await self.audit.write(
                 session_id=session.session_id,
                 event_type=AuditEventType.ACTION_FAILED,
@@ -296,18 +279,20 @@ class PolicyGateway:
                 error_message="Debit card is already permanently blocked.",
             )
 
-        if tool == "block_debit_card" and args.get("mode") not in ("temporary", "permanent"):
+        allowed_modes = policy.get("allowed_block_modes", ["temporary", "permanent"])
+        if tool == "block_debit_card" and args.get("mode") not in allowed_modes:
             return GatewayResult(
                 status="error",
                 error_code="INVALID_ARG",
-                error_message="mode must be 'temporary' or 'permanent'",
+                error_message=f"mode must be one of {allowed_modes}",
             )
+        allowed_channels = policy.get("allowed_channels", ["ecom", "pos", "atm"])
         if tool == "update_channel_control":
-            if args.get("channel") not in ("ecom", "pos", "atm"):
+            if args.get("channel") not in allowed_channels:
                 return GatewayResult(
                     status="error",
                     error_code="INVALID_ARG",
-                    error_message="channel must be 'ecom', 'pos', or 'atm'",
+                    error_message=f"channel must be one of {allowed_channels}",
                 )
             if not isinstance(args.get("enabled"), bool):
                 return GatewayResult(

@@ -64,6 +64,9 @@ class Settings(BaseSettings):
 
     rates_path: Path = Path("../data/kb/rates.json")
     kb_data_dir: Path = Path("../data/kb")
+    config_dir: Path = Path("../config")
+    prompts_dir: Path = Path("../prompts")
+    prompt_version: str = "v1"
     log_level: str = "INFO"
 
 
