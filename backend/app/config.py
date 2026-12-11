@@ -5,7 +5,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     app_env: str = "development"
     cors_origins: str = "http://localhost:5173"
@@ -18,7 +22,8 @@ class Settings(BaseSettings):
 
     llm_provider: str = "fake"
     llm_api_key: str = ""
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
+    llm_fallback_models: str = "gemini-3.5-flash,gemini-2.5-flash"
     llm_timeout_s: float = 8.0
 
     stt_provider: str = "fake"

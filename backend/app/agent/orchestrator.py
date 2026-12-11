@@ -207,72 +207,91 @@ class Orchestrator:
                 reply_text = pending.readback_text
                 intent = "CONFIRMATION_RETRY"
         else:
-            # Standard LLM + PolicyGateway loop
+            # Standard LLM + PolicyGateway loop (bounded to 4 tool steps per turn)
             sys_prompt = build_system_prompt(lang, disclosure_spoken=ctx.disclosure_spoken)
             ctx.disclosure_spoken = True
-            llm_resp = await self.llm.generate(
-                system_prompt=sys_prompt,
-                history=ctx.history,
-                tools=llm_declarations(),
-                focus=ctx.focus,
-                language=lang,
-            )
-            intent = llm_resp.intent
-            reply_text = llm_resp.text
+            tool_results: list[dict[str, Any]] = []
+            intent = "GENERAL_INFO"
+            reply_text = ""
 
-            if llm_resp.tool_calls:
-                tool_results: list[dict[str, Any]] = []
-                for tc in llm_resp.tool_calls:
-                    gw_res = await self.gateway.call(
-                        session, tc.name, tc.arguments, correlation_id=corr_id
-                    )
-                    tool_events.append({"name": tc.name, "status": gw_res.status})
-
-                    if gw_res.status == "awaiting_confirmation" and gw_res.confirmation_token:
-                        ctx.pending = PendingConfirmation(
-                            token=gw_res.confirmation_token,
-                            tool=tc.name,
-                            args=tc.arguments,
-                            idem_key=gw_res.idem_key or "",
-                            readback_text=gw_res.readback_text or "",
-                        )
-                        if session.workflow_state == WorkflowState.IDLE:
-                            session.workflow_state = transition_state(
-                                session.workflow_state, WorkflowState.REQUESTED
-                            )
-                        session.workflow_state = transition_state(
-                            session.workflow_state, WorkflowState.AWAITING_CONFIRMATION
-                        )
-                        reply_text = gw_res.readback_text or ""
-                        break
-
-                    if tc.name == "create_human_handoff" and gw_res.status == "ok":
-                        handoff_data = gw_res.data
-                        session.workflow_state = transition_state(
-                            session.workflow_state, WorkflowState.ESCALATED
-                        )
-
-                    tool_results.append({
-                        "tool": tc.name,
-                        "result": {
-                            "status": gw_res.status,
-                            "data": gw_res.data,
-                            "error_code": gw_res.error_code,
-                            "error_message": gw_res.error_message,
-                        },
-                    })
-                else:
-                    # Only call LLM again if we didn't break for confirmation
-                    follow = await self.llm.generate(
+            try:
+                for _step in range(4):
+                    llm_resp = await self.llm.generate(
                         system_prompt=sys_prompt,
                         history=ctx.history,
                         tools=llm_declarations(),
-                        tool_results=tool_results,
+                        tool_results=tool_results or None,
                         focus=ctx.focus,
                         language=lang,
                     )
-                    reply_text = follow.text
-                    intent = follow.intent or intent
+                    if llm_resp.intent:
+                        intent = llm_resp.intent
+
+                    if not llm_resp.tool_calls:
+                        reply_text = llm_resp.text
+                        break
+
+                    awaiting_confirm = False
+                    for tc in llm_resp.tool_calls:
+                        gw_res = await self.gateway.call(
+                            session, tc.name, tc.arguments, correlation_id=corr_id
+                        )
+                        tool_events.append({"name": tc.name, "status": gw_res.status})
+
+                        if gw_res.status == "awaiting_confirmation" and gw_res.confirmation_token:
+                            ctx.pending = PendingConfirmation(
+                                token=gw_res.confirmation_token,
+                                tool=tc.name,
+                                args=tc.arguments,
+                                idem_key=gw_res.idem_key or "",
+                                readback_text=gw_res.readback_text or "",
+                            )
+                            if session.workflow_state == WorkflowState.IDLE:
+                                session.workflow_state = transition_state(
+                                    session.workflow_state, WorkflowState.REQUESTED
+                                )
+                            session.workflow_state = transition_state(
+                                session.workflow_state, WorkflowState.AWAITING_CONFIRMATION
+                            )
+                            reply_text = gw_res.readback_text or ""
+                            awaiting_confirm = True
+                            break
+
+                        if tc.name == "create_human_handoff" and gw_res.status == "ok":
+                            handoff_data = gw_res.data
+                            session.workflow_state = transition_state(
+                                session.workflow_state, WorkflowState.ESCALATED
+                            )
+
+                        tool_results.append({
+                            "tool": tc.name,
+                            "args": tc.arguments,
+                            "result": {
+                                "status": gw_res.status,
+                                "data": gw_res.data,
+                                "error_code": gw_res.error_code,
+                                "error_message": gw_res.error_message,
+                            },
+                        })
+
+                    if awaiting_confirm:
+                        break
+                else:
+                    if not reply_text:
+                        reply_text = _lang_reply(
+                            lang,
+                            "I need a moment to check further. Would you like me to connect you to a human agent?",
+                            "मुझे इसकी आगे जाँच करने के लिए थोड़ा समय चाहिए। क्या मैं आपको एजेंट से जोड़ दूँ?",
+                            "Mujhe iski aage jaanch karne ke liye thoda samay chahiye. Kya main aapko agent se connect karun?",
+                        )
+            except Exception:  # noqa: BLE001 - fail safe to human handoff offer on provider outage
+                reply_text = _lang_reply(
+                    lang,
+                    "I am having trouble reaching the assistant service right now. Would you like me to connect you to a human agent?",
+                    "मुझे अभी सहायक सेवा से जुड़ने में समस्या हो रही है। क्या मैं आपको मानव एजेंट से जोड़ दूँ?",
+                    "Mujhe abhi assistant service se connect karne mein problem ho rahi hai. Kya main aapko human agent se connect karun?",
+                )
+                intent = "SERVICE_FALLBACK"
 
             ctx.focus["last_intent"] = intent
 

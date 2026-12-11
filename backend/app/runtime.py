@@ -12,7 +12,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.llm import FakeLLMProvider, LLMProvider
+from app.agent.llm import FakeLLMProvider, GeminiLLMProvider, LLMProvider
 from app.agent.orchestrator import Orchestrator
 from app.config import Settings
 from app.db.models import Session as DbSession
@@ -97,8 +97,18 @@ def verify_ws_token(session_id: uuid.UUID, token: str, secret: str) -> bool:
 
 
 def build_llm_provider(settings: Settings) -> LLMProvider:
-    # Default/offline uses FakeLLMProvider; live provider plugs in via settings.llm_provider
-    return FakeLLMProvider()
+    provider = settings.llm_provider.lower().strip()
+    if provider == "gemini":
+        fallbacks = [m.strip() for m in settings.llm_fallback_models.split(",") if m.strip()]
+        return GeminiLLMProvider(
+            api_key=settings.llm_api_key,
+            model=settings.llm_model,
+            fallback_models=fallbacks,
+            timeout_s=settings.llm_timeout_s,
+        )
+    if provider == "fake":
+        return FakeLLMProvider()
+    raise ValueError(f"Unsupported LLM_PROVIDER: {settings.llm_provider!r}")
 
 
 def build_embedding_provider(settings: Settings) -> EmbeddingProvider:

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
+
+from google import genai
+from google.genai import types
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,160 @@ def _lang_reply(lang: str, en: str, hi: str, hinglish: str) -> str:
     if lang == "hinglish":
         return hinglish
     return en
+
+
+def _infer_intent_from_tools(tool_calls: list[ToolCallRequest], fallback: str = "GENERAL_INFO") -> str:
+    if not tool_calls:
+        return fallback
+    name = tool_calls[-1].name
+    mapping = {
+        "search_banking_knowledge": "GENERAL_INFO",
+        "get_rate": "GENERAL_INFO",
+        "get_customer_profile": "RELATIONSHIP_SUMMARY",
+        "get_accounts": "BALANCE",
+        "get_fd_details": "FD_DETAILS",
+        "get_loan_details": "LOAN_EMI",
+        "get_credit_card": "CREDIT_CARD_DETAILS",
+        "get_recent_transactions": "TRANSACTIONS",
+        "get_debit_card_status": "DEBIT_CARD_STATUS",
+        "block_debit_card": "BLOCK_DEBIT_CARD",
+        "update_channel_control": "CHANNEL_CONTROL",
+        "create_human_handoff": "HUMAN_HELP",
+    }
+    return mapping.get(name, fallback)
+
+
+class GeminiLLMProvider(LLMProvider):
+    """Real LLMProvider backed by Google Gemini (google-genai) with tool calling and fallback."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "gemini-2.5-flash",
+        fallback_models: list[str] | None = None,
+        timeout_s: float = 8.0,
+        client: Any | None = None,
+    ) -> None:
+        if not api_key and client is None:
+            raise ValueError("LLM_API_KEY must be set when LLM_PROVIDER=gemini")
+        self.model = model
+        self.fallback_models = [m for m in (fallback_models or []) if m and m != model]
+        self.timeout_s = timeout_s
+        self._client = client or genai.Client(api_key=api_key)
+
+    def _build_tools(self, tools: list[dict[str, Any]]) -> list[types.Tool]:
+        decls = [
+            types.FunctionDeclaration(
+                name=t["name"],
+                description=t.get("description", ""),
+                parameters_json_schema=t.get("parameters", {"type": "object", "properties": {}}),
+            )
+            for t in tools
+        ]
+        return [types.Tool(function_declarations=decls)] if decls else []
+
+    def _build_contents(
+        self,
+        history: list[dict[str, str]],
+        tool_results: list[dict[str, Any]] | None,
+        focus: dict[str, Any] | None,
+    ) -> list[types.Content]:
+        contents: list[types.Content] = []
+        recent = history[-10:]
+        if focus:
+            focus_note = json.dumps(focus, default=str)
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=f"[Session focus context: {focus_note}]")],
+                )
+            )
+        for msg in recent:
+            role = "model" if msg.get("role") == "assistant" else "user"
+            contents.append(
+                types.Content(role=role, parts=[types.Part.from_text(text=msg.get("content", ""))])
+            )
+        if tool_results:
+            for item in tool_results:
+                tool_name = item["tool"]
+                tool_args = item.get("args", {})
+                contents.append(
+                    types.Content(
+                        role="model",
+                        parts=[types.Part.from_function_call(name=tool_name, args=tool_args)],
+                    )
+                )
+                contents.append(
+                    types.Content(
+                        role="user",
+                        parts=[
+                            types.Part.from_function_response(
+                                name=tool_name,
+                                response={"result": item["result"]},
+                            )
+                        ],
+                    )
+                )
+        return contents
+
+    async def generate(
+        self,
+        *,
+        system_prompt: str,
+        history: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_results: list[dict[str, Any]] | None = None,
+        focus: dict[str, Any] | None = None,
+        language: str = "en",
+    ) -> LLMResponse:
+        contents = self._build_contents(history, tool_results, focus)
+        gemini_tools = self._build_tools(tools)
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            tools=gemini_tools or None,
+            temperature=0.2,
+        )
+
+        last_exc: Exception | None = None
+        for model_name in [self.model, *self.fallback_models]:
+            try:
+                resp = await asyncio.wait_for(
+                    self._client.aio.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=config,
+                    ),
+                    timeout=self.timeout_s,
+                )
+                fcs = getattr(resp, "function_calls", None) or []
+                if fcs:
+                    calls = [
+                        ToolCallRequest(
+                            name=fc.name,
+                            arguments=dict(fc.args or {}),
+                        )
+                        for fc in fcs
+                    ]
+                    return LLMResponse(
+                        text="",
+                        tool_calls=calls,
+                        intent=_infer_intent_from_tools(calls),
+                    )
+                text = (getattr(resp, "text", None) or "").strip()
+                if not text:
+                    text = _lang_reply(
+                        language,
+                        "Could you please repeat that?",
+                        "क्या आप कृपया इसे दोहरा सकते हैं?",
+                        "Kya aap kripya yeh dobara bol sakte hain?",
+                    )
+                return LLMResponse(text=text, intent="GENERAL_INFO")
+            except Exception as exc:  # noqa: BLE001 - fallback to next model in chain
+                last_exc = exc
+                continue
+
+        raise RuntimeError(f"All Gemini models failed: {last_exc}")
 
 
 class FakeLLMProvider(LLMProvider):
