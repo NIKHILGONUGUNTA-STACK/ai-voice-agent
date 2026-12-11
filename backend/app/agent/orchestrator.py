@@ -257,6 +257,7 @@ class Orchestrator:
                         tool_results.append({
                             "tool": tc.name,
                             "args": tc.arguments,
+                            "raw_content": llm_resp.raw_content,
                             "result": {
                                 "status": gw_res.status,
                                 "data": gw_res.data,

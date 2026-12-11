@@ -24,6 +24,7 @@ class LLMResponse:
     text: str = ""
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
     intent: str = "SMALLTALK"
+    raw_content: Any = None
 
 
 class LLMProvider(ABC):
@@ -122,15 +123,22 @@ class GeminiLLMProvider(LLMProvider):
                 types.Content(role=role, parts=[types.Part.from_text(text=msg.get("content", ""))])
             )
         if tool_results:
+            seen_raw_ids: set[int] = set()
             for item in tool_results:
                 tool_name = item["tool"]
                 tool_args = item.get("args", {})
-                contents.append(
-                    types.Content(
-                        role="model",
-                        parts=[types.Part.from_function_call(name=tool_name, args=tool_args)],
+                raw_content = item.get("raw_content")
+                if raw_content is not None:
+                    if id(raw_content) not in seen_raw_ids:
+                        contents.append(raw_content)
+                        seen_raw_ids.add(id(raw_content))
+                else:
+                    contents.append(
+                        types.Content(
+                            role="model",
+                            parts=[types.Part.from_function_call(name=tool_name, args=tool_args)],
+                        )
                     )
-                )
                 contents.append(
                     types.Content(
                         role="user",
@@ -182,10 +190,13 @@ class GeminiLLMProvider(LLMProvider):
                         )
                         for fc in fcs
                     ]
+                    candidates = getattr(resp, "candidates", None) or []
+                    raw_content = candidates[0].content if candidates else None
                     return LLMResponse(
                         text="",
                         tool_calls=calls,
                         intent=_infer_intent_from_tools(calls),
+                        raw_content=raw_content,
                     )
                 text = (getattr(resp, "text", None) or "").strip()
                 if not text:

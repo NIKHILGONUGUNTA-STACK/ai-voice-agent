@@ -14,8 +14,10 @@ class Settings(BaseSettings):
     app_env: str = "development"
     cors_origins: str = "http://localhost:5173"
 
-    database_url: str = "postgresql+asyncpg://voice_agent:voice_agent@localhost:5432/voice_agent"
-    database_url_sync: str = "postgresql://voice_agent:voice_agent@localhost:5432/voice_agent"
+    database_url: str = "postgresql+asyncpg://voice_agent:voice_agent@localhost:5434/voice_agent"
+    database_url_sync: str = "postgresql://voice_agent:voice_agent@localhost:5434/voice_agent"
+    redis_url: str = ""
+    rate_limit_per_min: int = 120
     session_secret: str = "change-me-in-dev-only-session-secret"
     confirmation_hmac_secret: str = "change-me-in-dev-only-hmac-secret"
     ws_token_ttl_s: int = 300

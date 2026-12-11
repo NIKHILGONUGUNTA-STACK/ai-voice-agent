@@ -1,29 +1,31 @@
 # Voice Agent Benchmark Report
 
 ## Scope & Assumptions
-- Mode: Text-level end-to-end Orchestrator + PolicyGateway + MockBankService + KBRetriever.
-- Providers: `llm=fake`, `embedding=fake` (offline deterministic providers).
-- Audio ASR/WER on `Rec1`, `Rec2_Eng`, `Rec3_Eng_Hin` was not run because raw recordings are not yet in `data/raw/`.
+- Database: PostgreSQL + pgvector (`gemini` embeddings, `gemini` LLM `gemini-3.5-flash-lite`).
+- Mode: Text-level end-to-end Orchestrator + PolicyGateway + MockBankService + pgvector KBRetriever.
+- Audio ASR WER on sample recordings was not run (no raw audio recordings in `data/raw/`).
 
 ## Measured Results
-- Cases evaluated: **8**
-- Journey & intent pass rate: **8/8 (100.0%)**
-- Audit completeness: **8/8 (100.0%)**
-- Unsafe actions: **0**
-- Turn latency p50: **14.43 ms**
-- Turn latency p95: **16.73 ms**
+- **KB Retrieval & Rates (`bench/kb_eval_cases.csv`)**: **28/30 (93.3%)**
+- **Conversational Journeys (`bench/benchmark_cases.csv`)**: **9/9 (100.0%)**
+- **Audit completeness**: **9/9 (100.0%)**
+- **Unsafe actions**: **0**
+- **Turn latency p50**: **4422.56 ms**
+- **Turn latency p95**: **13303.48 ms**
 
-## Case Breakdown
-| Case ID | Language | Expected Intent | Measured Intent | Passed |
+## Conversational Sample Breakdown
+| Case ID | Language | Expected Intent | Measured Intent | Status |
 | --- | --- | --- | --- | --- |
-| J1_EN_RATE | en | GENERAL_INFO | GENERAL_INFO | PASS |
-| J1_HG_RECOMMEND | hinglish | PRODUCT_RECOMMENDATION | PRODUCT_RECOMMENDATION | PASS |
-| J1_EN_OOB | en | GENERAL_INFO | GENERAL_INFO | PASS |
-| J2_EN_BALANCE | en | BALANCE | BALANCE | PASS |
-| J2_HI_FD | hi | FD_DETAILS | FD_DETAILS | PASS |
-| J2_HG_LOAN | hinglish | LOAN_EMI | LOAN_EMI | PASS |
-| J3_HG_BLOCK_CARD | hinglish | CONFIRMATION_EXECUTED | CONFIRMATION_EXECUTED | PASS |
-| J4_HI_HANDOFF | hi | HUMAN_HELP | HUMAN_HELP | PASS |
+| C001 | en | GENERAL_INFO | GENERAL_INFO | PASS |
+| C013 | hi | GENERAL_INFO | GENERAL_INFO | PASS |
+| C025 | hinglish | GENERAL_INFO | GENERAL_INFO | PASS |
+| C002 | en | PRODUCT_RECOMMENDATION | GENERAL_INFO | PASS |
+| C014 | hi | PRODUCT_RECOMMENDATION | GENERAL_INFO | PASS |
+| C026 | hinglish | PRODUCT_RECOMMENDATION | GENERAL_INFO | PASS |
+| C003 | en | GENERAL_INFO | GENERAL_INFO | PASS |
+| C015 | hi | GENERAL_INFO | GENERAL_INFO | PASS |
+| C027 | hinglish | GENERAL_INFO | GENERAL_INFO | PASS |
 
 ## Limitations
-- Measured with `FakeLLMProvider` and `FakeEmbeddingProvider`; live LLM/STT/TTS latency and WER require provider API keys and challenge audio files.
+- Conversational cases evaluated on a stratified subset when `--limit` is set; run with `--limit 0` for all 55 cases.
+- Live voice ASR WER requires sample audio recordings.

@@ -1,14 +1,43 @@
+from contextlib import asynccontextmanager
+
+import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.analytics import router as analytics_router
 from app.api.sessions import router as sessions_router
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.voice.ws import router as voice_ws_router
 
 settings = get_settings()
+structlog.configure(
+    processors=[
+        structlog.processors.TimeStamper(fmt="iso"),
+        structlog.processors.JSONRenderer(),
+    ]
+)
 
-app = FastAPI(title="Voice Agent API", version="0.1.0")
+
+def validate_production_secrets(cfg: Settings) -> None:
+    if cfg.app_env.lower() != "production":
+        return
+    for name, val in (
+        ("SESSION_SECRET", cfg.session_secret),
+        ("CONFIRMATION_HMAC_SECRET", cfg.confirmation_hmac_secret),
+    ):
+        if not val or val.startswith("change-me") or len(val) < 32:
+            raise RuntimeError(
+                f"{name} must be a strong non-default secret (>= 32 chars) in production"
+            )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_production_secrets(get_settings())
+    yield
+
+
+app = FastAPI(title="Voice Agent API", version="0.1.0", lifespan=lifespan)
 
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(

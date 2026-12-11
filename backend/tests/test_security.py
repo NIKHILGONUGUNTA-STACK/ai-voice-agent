@@ -31,9 +31,9 @@ from app.db.models import (
 from app.db.session import get_db
 from app.kb.ingest import ingest_document
 from app.kb.providers import FakeEmbeddingProvider
-from app.main import app
+from app.main import app, validate_production_secrets
 from app.policy.gateway import PolicyGateway
-from app.runtime import build_orchestrator
+from app.runtime import SlidingWindowRateLimiter, build_orchestrator
 
 SECRET = "test-hmac-secret-do-not-use-in-prod"
 
@@ -237,3 +237,21 @@ async def test_analytics_summary_endpoint(tmp_path: Path):
             assert data["sessions_by_language"]["hinglish"] == 1
     finally:
         app.dependency_overrides.clear()
+
+
+def test_production_rejects_default_secrets_and_rate_limiter():
+    bad = Settings(app_env="production", session_secret="change-me", confirmation_hmac_secret="short")
+    with pytest.raises(RuntimeError, match="SESSION_SECRET"):
+        validate_production_secrets(bad)
+
+    good = Settings(
+        app_env="production",
+        session_secret="a" * 32,
+        confirmation_hmac_secret="b" * 32,
+    )
+    validate_production_secrets(good)
+
+    rl = SlidingWindowRateLimiter(max_requests=2, window_s=60)
+    assert rl.allow("s1") is True
+    assert rl.allow("s1") is True
+    assert rl.allow("s1") is False

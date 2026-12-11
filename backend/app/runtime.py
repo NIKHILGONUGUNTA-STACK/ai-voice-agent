@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import redis as redis_lib
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.llm import FakeLLMProvider, GeminiLLMProvider, LLMProvider
@@ -68,6 +71,70 @@ class EphemeralOTPStore:
             self._store.pop(session_id, None)
             return False, None, True
         return False, None, False
+
+
+class RedisOTPStore:
+    """Redis-backed OTP store with TTL and atomic attempt tracking."""
+
+    def __init__(self, redis_url: str) -> None:
+        self._client = redis_lib.Redis.from_url(redis_url, decode_responses=True)
+
+    def _key(self, session_id: uuid.UUID) -> str:
+        return f"va:otp:{session_id}"
+
+    def issue(self, session_id: uuid.UUID, customer_id: str, ttl_s: int) -> str:
+        otp = f"{secrets.randbelow(900000) + 100000}"
+        payload = json.dumps({
+            "otp_hash": hashlib.sha256(otp.encode("utf-8")).hexdigest(),
+            "customer_id": customer_id,
+            "attempts": 0,
+        })
+        self._client.setex(self._key(session_id), ttl_s, payload)
+        return otp
+
+    def verify(
+        self, session_id: uuid.UUID, otp: str, max_attempts: int
+    ) -> tuple[bool, str | None, bool]:
+        key = self._key(session_id)
+        raw = self._client.get(key)
+        if not raw:
+            return False, None, False
+        data = json.loads(raw)
+        data["attempts"] = int(data.get("attempts", 0)) + 1
+        candidate_hash = hashlib.sha256(otp.strip().encode("utf-8")).hexdigest()
+        if hmac.compare_digest(candidate_hash, data["otp_hash"]):
+            self._client.delete(key)
+            return True, data["customer_id"], False
+        if data["attempts"] >= max_attempts:
+            self._client.delete(key)
+            return False, None, True
+        ttl = max(1, int(self._client.ttl(key) or 60))
+        self._client.setex(key, ttl, json.dumps(data))
+        return False, None, False
+
+
+class SlidingWindowRateLimiter:
+    def __init__(self, max_requests: int = 120, window_s: int = 60) -> None:
+        self.max_requests = max_requests
+        self.window_s = window_s
+        self._hits: dict[str, list[float]] = {}
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_s
+        bucket = [t for t in self._hits.get(key, []) if t > cutoff]
+        if len(bucket) >= self.max_requests:
+            self._hits[key] = bucket
+            return False
+        bucket.append(now)
+        self._hits[key] = bucket
+        return True
+
+
+def build_otp_store(redis_url: str = "") -> EphemeralOTPStore | RedisOTPStore:
+    if redis_url.strip():
+        return RedisOTPStore(redis_url)
+    return EphemeralOTPStore()
 
 
 otp_store = EphemeralOTPStore()
