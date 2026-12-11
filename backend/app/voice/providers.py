@@ -1,14 +1,22 @@
-"""STT and TTS provider interfaces, production HTTP adapters, and Fake implementations."""
+"""STT and TTS provider interfaces, Gemini STT, Edge TTS, HTTP adapters, and test Fakes."""
 
 from __future__ import annotations
 
+import io
+import json
 import math
 import struct
+import wave
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Any
 
+import edge_tts
 import httpx
+import miniaudio
+from google import genai
+from google.genai import types
 
 from app.config import Settings
 
@@ -36,12 +44,107 @@ class TTSProvider(ABC):
             yield b""
 
 
-class FakeSTTProvider(STTProvider):
-    """Deterministic Fake STT for tests/offline demos.
+def _pcm16_to_wav(pcm16_audio: bytes, sample_rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16_audio)
+    return buf.getvalue()
 
-    If pcm16_audio is prefixed with a UTF-8 marker or mapped in `utterances`,
-    returns the configured transcript; otherwise returns a default greeting.
-    """
+
+class GeminiSTTProvider(STTProvider):
+    """Multilingual STT (English, Hindi, Hinglish) using Gemini multimodal audio."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "gemini-3.5-flash-lite",
+        sample_rate: int = 16000,
+        client: Any | None = None,
+    ) -> None:
+        if not api_key and client is None:
+            raise ValueError("STT_API_KEY or LLM_API_KEY must be set for Gemini STT")
+        self.model = model
+        self.sample_rate = sample_rate
+        self._client = client or genai.Client(api_key=api_key)
+
+    async def transcribe(self, pcm16_audio: bytes, *, language_hint: str = "auto") -> STTResult:
+        wav_bytes = _pcm16_to_wav(pcm16_audio, self.sample_rate)
+        prompt = (
+            "Transcribe this banking customer audio verbatim. "
+            f"Language hint: {language_hint}. "
+            'Return JSON only: {"text": "...", "language": "en|hi|hinglish", "confidence": 0.0-1.0}.'
+        )
+        resp = await self._client.aio.models.generate_content(
+            model=self.model,
+            contents=[
+                types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                prompt,
+            ],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.0,
+            ),
+        )
+        payload = json.loads((resp.text or "{}").strip())
+        lang = str(payload.get("language", "en")).lower()
+        if lang not in ("en", "hi", "hinglish"):
+            lang = "en"
+        return STTResult(
+            text=str(payload.get("text", "")).strip(),
+            language=lang,
+            confidence=float(payload.get("confidence", 0.9)),
+        )
+
+
+class EdgeTTSProvider(TTSProvider):
+    """Neural TTS via edge-tts, decoded to 16 kHz mono PCM16 frames."""
+
+    def __init__(
+        self,
+        *,
+        voice_en: str = "en-IN-NeerjaNeural",
+        voice_hi: str = "hi-IN-SwaraNeural",
+        sample_rate: int = 16000,
+        frame_ms: int = 20,
+    ) -> None:
+        self.voice_en = voice_en
+        self.voice_hi = voice_hi
+        self.sample_rate = sample_rate
+        self.chunk_bytes = (sample_rate * frame_ms // 1000) * 2
+
+    def _pick_voice(self, language: str) -> str:
+        return self.voice_hi if language.lower() == "hi" else self.voice_en
+
+    async def synthesize_stream(self, text: str, *, language: str = "en") -> AsyncIterator[bytes]:
+        if not text.strip():
+            return
+        voice = self._pick_voice(language)
+        comm = edge_tts.Communicate(text, voice)
+        mp3_buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                mp3_buf.extend(chunk["data"])
+
+        if not mp3_buf:
+            return
+
+        decoded = miniaudio.decode(
+            bytes(mp3_buf),
+            output_format=miniaudio.SampleFormat.SIGNED16,
+            nchannels=1,
+            sample_rate=self.sample_rate,
+        )
+        pcm_bytes = decoded.samples.tobytes()
+        for i in range(0, len(pcm_bytes), self.chunk_bytes):
+            yield pcm_bytes[i : i + self.chunk_bytes]
+
+
+class FakeSTTProvider(STTProvider):
+    """Test-only Fake STT."""
 
     def __init__(self, scripted_results: list[STTResult] | None = None) -> None:
         self._scripted = list(scripted_results or [])
@@ -57,7 +160,7 @@ class FakeSTTProvider(STTProvider):
 
 
 class FakeTTSProvider(TTSProvider):
-    """Generates valid 16 kHz PCM16 mono frames without external network calls."""
+    """Test-only Fake TTS."""
 
     def __init__(self, *, sample_rate: int = 16000, frame_ms: int = 20) -> None:
         self.sample_rate = sample_rate
@@ -65,7 +168,6 @@ class FakeTTSProvider(TTSProvider):
 
     async def synthesize_stream(self, text: str, *, language: str = "en") -> AsyncIterator[bytes]:
         samples_per_frame = (self.sample_rate * self.frame_ms) // 1000
-        # Generate 5 frames per sentence (100 ms total) so streaming/barge-in tests are fast
         total_frames = max(3, min(20, len(text.split()) + 2))
         for frame_idx in range(total_frames):
             samples = [
@@ -76,7 +178,7 @@ class FakeTTSProvider(TTSProvider):
 
 
 class HTTPSTTProvider(STTProvider):
-    """Configurable HTTP STT adapter for production providers (Sarvam/Whisper/Cloud)."""
+    """Configurable HTTP STT adapter for custom/external endpoints."""
 
     def __init__(self, *, api_url: str, api_key: str, timeout_s: float) -> None:
         if not api_url or not api_key:
@@ -103,7 +205,7 @@ class HTTPSTTProvider(STTProvider):
 
 
 class HTTPTTSProvider(TTSProvider):
-    """Configurable HTTP TTS adapter for production providers (Sarvam/Cloud/ElevenLabs)."""
+    """Configurable HTTP TTS adapter for custom/external endpoints."""
 
     def __init__(
         self, *, api_url: str, api_key: str, voice: str, timeout_s: float, chunk_size: int = 640
@@ -133,24 +235,43 @@ class HTTPTTSProvider(TTSProvider):
 
 
 def build_stt_provider(settings: Settings) -> STTProvider:
-    if settings.stt_provider.lower() == "fake":
+    prov = settings.stt_provider.lower().strip()
+    if prov == "gemini":
+        return GeminiSTTProvider(
+            api_key=settings.stt_api_key or settings.llm_api_key,
+            model=settings.stt_model,
+            sample_rate=settings.audio_sample_rate,
+        )
+    if prov == "http":
+        return HTTPSTTProvider(
+            api_url=settings.stt_api_url,
+            api_key=settings.stt_api_key,
+            timeout_s=settings.stt_timeout_s,
+        )
+    if prov == "fake" and settings.app_env in ("test", "development"):
         return FakeSTTProvider()
-    return HTTPSTTProvider(
-        api_url=settings.stt_api_url,
-        api_key=settings.stt_api_key,
-        timeout_s=settings.stt_timeout_s,
-    )
+    raise ValueError(f"Unsupported STT_PROVIDER: {settings.stt_provider!r}")
 
 
 def build_tts_provider(settings: Settings) -> TTSProvider:
-    if settings.tts_provider.lower() == "fake":
+    prov = settings.tts_provider.lower().strip()
+    if prov == "edge":
+        return EdgeTTSProvider(
+            voice_en=settings.tts_voice,
+            voice_hi=settings.tts_voice_hi,
+            sample_rate=settings.audio_sample_rate,
+            frame_ms=settings.audio_frame_ms,
+        )
+    if prov == "http":
+        return HTTPTTSProvider(
+            api_url=settings.tts_api_url,
+            api_key=settings.tts_api_key,
+            voice=settings.tts_voice,
+            timeout_s=settings.tts_timeout_s,
+        )
+    if prov == "fake" and settings.app_env in ("test", "development"):
         return FakeTTSProvider(
             sample_rate=settings.audio_sample_rate,
             frame_ms=settings.audio_frame_ms,
         )
-    return HTTPTTSProvider(
-        api_url=settings.tts_api_url,
-        api_key=settings.tts_api_key,
-        voice=settings.tts_voice,
-        timeout_s=settings.tts_timeout_s,
-    )
+    raise ValueError(f"Unsupported TTS_PROVIDER: {settings.tts_provider!r}")

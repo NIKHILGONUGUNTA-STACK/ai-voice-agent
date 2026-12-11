@@ -32,8 +32,16 @@ from app.db.session import get_db
 from app.kb.ingest import ingest_document
 from app.kb.providers import FakeEmbeddingProvider
 from app.main import app
-from app.voice.providers import FakeSTTProvider, FakeTTSProvider, STTResult
-from app.voice.vad import EnergyVAD
+from app.voice.providers import (
+    EdgeTTSProvider,
+    FakeSTTProvider,
+    FakeTTSProvider,
+    GeminiSTTProvider,
+    STTResult,
+    build_stt_provider,
+    build_tts_provider,
+)
+from app.voice.vad import EnergyVAD, SileroVAD
 from app.voice.ws import get_stt, get_tts
 
 
@@ -150,9 +158,15 @@ async def _make_app_db(tmp_path: Path):
     )
 
     test_settings = Settings(
+        app_env="test",
+        llm_provider="fake",
+        embedding_provider="fake",
+        stt_provider="fake",
+        tts_provider="fake",
         rates_path=rates_file,
         kb_data_dir=tmp_path,
         kb_min_similarity=0.15,
+        vad_provider="energy",
         endpoint_silence_ms=40,
         vad_min_speech_ms=20,
     )
@@ -279,3 +293,33 @@ async def test_ws_voice_pipeline_and_barge_in(tmp_path: Path):
             assert turns[0].interrupted is True
     finally:
         app.dependency_overrides.clear()
+
+
+def test_silero_vad_and_production_rejects_fakes():
+    vad = SileroVAD(sample_rate=16000, endpoint_silence_ms=200, min_speech_ms=64)
+    ev = vad.process_frame(_pcm_tone(0, samples=512))
+    assert ev.in_speech is False
+    assert ev.speech_ended is False
+
+    prod_settings = Settings(app_env="production", stt_provider="fake", tts_provider="fake")
+    with pytest.raises(ValueError, match="Unsupported STT_PROVIDER"):
+        build_stt_provider(prod_settings)
+    with pytest.raises(ValueError, match="Unsupported TTS_PROVIDER"):
+        build_tts_provider(prod_settings)
+
+
+async def test_live_edge_tts_and_gemini_stt_roundtrip_if_key_present():
+    settings = get_settings()
+    if not settings.llm_api_key:
+        pytest.skip("LLM_API_KEY not set for live STT roundtrip")
+
+    tts = EdgeTTSProvider(sample_rate=16000, frame_ms=20)
+    pcm_chunks = []
+    async for chunk in tts.synthesize_stream("Your savings account balance is 5000 rupees.", language="en"):
+        pcm_chunks.append(chunk)
+    audio = b"".join(pcm_chunks)
+    assert len(audio) > 3200  # > 100 ms of real speech audio
+
+    stt = GeminiSTTProvider(api_key=settings.llm_api_key, model="gemini-3.5-flash-lite")
+    res = await stt.transcribe(audio, language_hint="en")
+    assert "5000" in res.text or "balance" in res.text.lower()

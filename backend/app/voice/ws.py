@@ -24,7 +24,7 @@ from app.voice.providers import (
     build_tts_provider,
 )
 from app.voice.turn_manager import ActivePlayback, TurnLatency, TurnManager
-from app.voice.vad import EnergyVAD
+from app.voice.vad import build_vad_provider
 
 router = APIRouter(tags=["voice-ws"])
 
@@ -59,12 +59,7 @@ async def voice_websocket(
     await websocket.accept()
     orchestrator = build_orchestrator(db, settings)
     turn_mgr = TurnManager(session_id=session_id, orchestrator=orchestrator)
-    vad = EnergyVAD(
-        frame_ms=settings.audio_frame_ms,
-        endpoint_silence_ms=settings.endpoint_silence_ms,
-        min_speech_ms=settings.vad_min_speech_ms,
-        energy_threshold=settings.vad_energy_threshold,
-    )
+    vad = build_vad_provider(settings)
     audio_buf = bytearray()
 
     async def _send_json(payload: dict) -> None:

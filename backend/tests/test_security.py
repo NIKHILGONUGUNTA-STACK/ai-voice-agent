@@ -132,6 +132,9 @@ async def _setup_security_db(tmp_path: Path):
     rates_file = tmp_path / "rates.json"
     rates_file.write_text(json.dumps({"as_of": "2026-04-23", "rates": []}), encoding="utf-8")
     settings = Settings(
+        app_env="test",
+        llm_provider="fake",
+        embedding_provider="fake",
         rates_path=rates_file,
         kb_data_dir=tmp_path,
         kb_min_similarity=0.10,

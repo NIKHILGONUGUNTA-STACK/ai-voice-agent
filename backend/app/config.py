@@ -20,24 +20,29 @@ class Settings(BaseSettings):
     confirmation_hmac_secret: str = "change-me-in-dev-only-hmac-secret"
     ws_token_ttl_s: int = 300
 
-    llm_provider: str = "fake"
+    llm_provider: str = "gemini"
     llm_api_key: str = ""
     llm_model: str = "gemini-3.5-flash-lite"
     llm_fallback_models: str = "gemini-3.5-flash,gemini-2.5-flash"
     llm_timeout_s: float = 8.0
 
-    stt_provider: str = "fake"
+    stt_provider: str = "gemini"
     stt_api_key: str = ""
     stt_api_url: str = ""
+    stt_model: str = "gemini-3.5-flash-lite"
     stt_timeout_s: float = 5.0
 
-    tts_provider: str = "fake"
+    tts_provider: str = "edge"
     tts_api_key: str = ""
     tts_api_url: str = ""
-    tts_voice: str = "en-IN-Standard-A"
+    tts_voice: str = "en-IN-NeerjaNeural"
+    tts_voice_hi: str = "hi-IN-SwaraNeural"
     tts_timeout_s: float = 5.0
 
-    embedding_provider: str = "fake"
+    vad_provider: str = "silero"
+    vad_speech_threshold: float = 0.5
+
+    embedding_provider: str = "gemini"
     embedding_api_key: str = ""
     embedding_model: str = "gemini-embedding-001"
     embedding_dim: int = 768
