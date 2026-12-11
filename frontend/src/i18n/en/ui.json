@@ -1,0 +1,49 @@
+{
+  "appTitle": "Voice Agent",
+  "simulatedBanner": "SIMULATED INTEGRATION: demo data, no real bank or live SMS.",
+  "tabs": {
+    "call": "Call",
+    "backOffice": "Back-Office",
+    "agentDesk": "Agent Desk",
+    "analytics": "Analytics"
+  },
+  "controls": {
+    "startCall": "Start call",
+    "endCall": "End call",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "verifyOtp": "Verify OTP",
+    "send": "Send",
+    "textPlaceholder": "Type a message instead...",
+    "language": "Language",
+    "micDenied": "Microphone permission denied. Please use text mode below.",
+    "stillChecking": "Still checking...",
+    "yesProceed": "Yes, proceed",
+    "noCancel": "No, cancel",
+    "refresh": "Refresh",
+    "accept": "Accept",
+    "resolve": "Resolve"
+  },
+  "states": {
+    "idle": "Ended",
+    "listening": "Listening",
+    "thinking": "Thinking",
+    "speaking": "Speaking",
+    "awaiting_confirmation": "Waiting for you",
+    "muted": "Muted",
+    "transferring": "Transferring"
+  },
+  "labels": {
+    "liveTranscript": "Live transcript",
+    "systemStatus": "What the system is doing",
+    "toolCalls": "Tool calls",
+    "workflow": "Workflow",
+    "auditTrail": "Audit trail",
+    "simulatedSms": "SIMULATED SMS",
+    "notEnoughData": "Not enough data",
+    "interruptedTag": "Interrupted",
+    "verified": "Verified",
+    "unverified": "Unverified",
+    "emptyTranscript": "Click Start call to begin."
+  }
+}

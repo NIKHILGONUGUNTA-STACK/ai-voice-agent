@@ -25,5 +25,14 @@ app.include_router(voice_ws_router)
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "env": settings.app_env}
+async def health() -> dict[str, object]:
+    return {
+        "status": "ok",
+        "env": settings.app_env,
+        "providers": {
+            "stt": settings.stt_provider,
+            "tts": settings.tts_provider,
+            "llm": settings.llm_provider,
+            "db": "postgres",
+        },
+    }

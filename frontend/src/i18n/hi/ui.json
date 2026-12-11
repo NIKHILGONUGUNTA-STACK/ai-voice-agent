@@ -1,0 +1,49 @@
+{
+  "appTitle": "Voice Agent",
+  "simulatedBanner": "सिमुलेटेड इंटीग्रेशन: केवल सिंथेटिक डेटा, कोई वास्तविक बैंक नहीं।",
+  "tabs": {
+    "call": "कॉल",
+    "backOffice": "बैक-ऑफिस",
+    "agentDesk": "एजेंट डेस्क",
+    "analytics": "एनालिटिक्स"
+  },
+  "controls": {
+    "startCall": "कॉल शुरू करें",
+    "endCall": "कॉल समाप्त करें",
+    "mute": "म्यूट करें",
+    "unmute": "अनम्यूट करें",
+    "verifyOtp": "ओटीपी सत्यापित करें",
+    "send": "भेजें",
+    "textPlaceholder": "संदेश टाइप करें...",
+    "language": "भाषा",
+    "micDenied": "माइक्रोफ़ोन की अनुमति नहीं मिली। कृपया नीचे टेक्स्ट मोड का उपयोग करें।",
+    "stillChecking": "अभी जाँच हो रही है...",
+    "yesProceed": "हाँ, आगे बढ़ें",
+    "noCancel": "नहीं, रद्द करें",
+    "refresh": "रीफ़्रेश",
+    "accept": "स्वीकार करें",
+    "resolve": "समाधान करें"
+  },
+  "states": {
+    "idle": "समाप्त",
+    "listening": "सुन रहे हैं",
+    "thinking": "सोच रहे हैं",
+    "speaking": "बोल रहे हैं",
+    "awaiting_confirmation": "पुष्टि की प्रतीक्षा",
+    "muted": "म्यूट",
+    "transferring": "ट्रांसफर हो रहा है"
+  },
+  "labels": {
+    "liveTranscript": "लाइव ट्रांसक्रिप्ट",
+    "systemStatus": "सिस्टम की स्थिति",
+    "toolCalls": "टूल कॉल्स",
+    "workflow": "वर्कफ़्लो",
+    "auditTrail": "ऑडिट ट्रेल",
+    "simulatedSms": "सिमुलेटेड एसएमएस",
+    "notEnoughData": "पर्याप्त डेटा नहीं है",
+    "interruptedTag": "बाधित",
+    "verified": "सत्यापित",
+    "unverified": "असत्यापित",
+    "emptyTranscript": "शुरू करने के लिए कॉल शुरू करें पर क्लिक करें।"
+  }
+}

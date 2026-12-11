@@ -92,3 +92,40 @@ export function fetchSessionAudit(sessionId: string) {
 export function fetchHandoffs() {
   return request<HandoffItem[]>("/api/v1/handoffs");
 }
+
+export function updateHandoffStatus(handoffId: string, status: "ACCEPTED" | "RESOLVED") {
+  return request<{ handoff_id: string; status: string }>(`/api/v1/handoffs/${handoffId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+}
+
+export interface AnalyticsSummary {
+  total_sessions: number;
+  total_handoffs: number;
+  interrupted_turns: number;
+  auth_failures: number;
+  guard_blocks: number;
+  handoffs_by_department: Record<string, number>;
+  sessions_by_language: Record<string, number>;
+}
+
+export function fetchAnalytics() {
+  return request<AnalyticsSummary>("/api/v1/analytics/summary");
+}
+
+export interface HealthStatus {
+  status: string;
+  env: string;
+  providers?: Record<string, string>;
+}
+
+export async function fetchHealth(): Promise<HealthStatus | null> {
+  try {
+    const resp = await fetch(`${appConfig.apiBaseUrl}/health`);
+    if (!resp.ok) return null;
+    return (await resp.json()) as HealthStatus;
+  } catch {
+    return null;
+  }
+}

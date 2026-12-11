@@ -128,6 +128,12 @@ async def voice_websocket(
             "workflow_state": out.workflow_state,
             "auth_state": sess.auth_state,
         })
+        if out.workflow_state == "AWAITING_CONFIRMATION":
+            await _send_json({
+                "type": "confirmation.request",
+                "text": out.text,
+                "ttl_s": settings.confirmation_ttl_s,
+            })
         await _send_json({"type": "agent.text", "turn_id": turn_id, "text": out.text})
 
         task = asyncio.create_task(

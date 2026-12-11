@@ -46,6 +46,10 @@ class AuthVerifyRequest(BaseModel):
     otp: str
 
 
+class HandoffStatusRequest(BaseModel):
+    status: str
+
+
 @router.post("/sessions")
 async def create_session(
     body: CreateSessionRequest | None = None,
@@ -272,3 +276,22 @@ async def list_handoffs(
         ],
         correlation_id=corr_id,
     )
+
+
+@router.patch("/handoffs/{handoff_id}")
+async def update_handoff_status(
+    handoff_id: str,
+    body: HandoffStatusRequest,
+    x_correlation_id: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    corr_id = x_correlation_id or str(uuid.uuid4())
+    row = await db.scalar(select(Handoff).where(Handoff.handoff_id == handoff_id))
+    if row is None:
+        return envelope(error={"code": "NOT_FOUND", "message": "Handoff not found"}, correlation_id=corr_id)
+    new_status = body.status.upper().strip()
+    if new_status not in ("OPEN", "ACCEPTED", "RESOLVED"):
+        return envelope(error={"code": "INVALID_STATUS", "message": "Invalid handoff status"}, correlation_id=corr_id)
+    row.status = new_status
+    await db.commit()
+    return envelope(data={"handoff_id": row.handoff_id, "status": row.status}, correlation_id=corr_id)

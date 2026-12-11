@@ -1,39 +1,57 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AnalyticsSummary,
   AuditEventItem,
   createSession,
+  fetchAnalytics,
   fetchHandoffs,
+  fetchHealth,
   fetchSessionAudit,
   HandoffItem,
+  HealthStatus,
 } from "./api";
 import { AgentDesk } from "./components/AgentDesk";
+import { AnalyticsTab } from "./components/AnalyticsTab";
 import { BackOfficePanel, ToolEventItem } from "./components/BackOfficePanel";
+import { ConfirmationCard } from "./components/ConfirmationCard";
+import { LevelMeter } from "./components/LevelMeter";
 import { SecureOtpModal } from "./components/SecureOtpModal";
+import { StatePill, VoiceUiState } from "./components/StatePill";
+import { WorkflowStepper } from "./components/WorkflowStepper";
 import { appConfig, buildWsUrl } from "./config";
+import { getUiCatalog } from "./i18n";
 
-type AgentState = "idle" | "listening" | "thinking" | "speaking";
+type TabId = "console" | "backoffice" | "desk" | "analytics";
 
 interface TranscriptLine {
   id: number;
   role: "caller" | "agent" | "system";
   text: string;
+  interrupted?: boolean;
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<"console" | "desk">("console");
+  const [activeTab, setActiveTab] = useState<TabId>("console");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [language, setLanguage] = useState<"en" | "hi" | "hinglish">("hinglish");
-  const [agentState, setAgentState] = useState<AgentState>("idle");
+  const [voiceState, setVoiceState] = useState<VoiceUiState>("idle");
   const [workflowState, setWorkflowState] = useState("IDLE");
   const [authState, setAuthState] = useState("UNAUTHENTICATED");
   const [micActive, setMicActive] = useState(false);
+  const [micRms, setMicRms] = useState(0);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [stillChecking, setStillChecking] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [textInput, setTextInput] = useState("");
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [toolEvents, setToolEvents] = useState<ToolEventItem[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
   const [handoffs, setHandoffs] = useState<HandoffItem[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [health, setHealth] = useState<HealthStatus | null>(null);
   const [otpOpen, setOtpOpen] = useState(false);
   const [simulatedSms, setSimulatedSms] = useState<{ maskedMobile: string; otp: string } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{ text: string; ttl: number } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -42,8 +60,11 @@ export function App() {
   const playStartMsRef = useRef<number>(0);
   const nextPlayTimeRef = useRef<number>(0);
   const ttsSampleRateRef = useRef<number>(appConfig.audioSampleRate);
+  const checkingTimerRef = useRef<number | null>(null);
   const lineSeqRef = useRef<number>(1);
   const toolSeqRef = useRef<number>(1);
+
+  const t = getUiCatalog(language);
 
   function addLine(role: TranscriptLine["role"], text: string) {
     setTranscript((prev) => [...prev, { id: lineSeqRef.current++, role, text }]);
@@ -52,21 +73,46 @@ export function App() {
   async function refreshAudit(sid = sessionId) {
     if (!sid) return;
     const res = await fetchSessionAudit(sid);
-    if (res.data) {
-      setAuditEvents(res.data.events);
-    }
+    if (res.data) setAuditEvents(res.data.events);
   }
 
   async function refreshHandoffs() {
     const res = await fetchHandoffs();
-    if (res.data) {
-      setHandoffs(res.data);
-    }
+    if (res.data) setHandoffs(res.data);
+  }
+
+  async function refreshAnalytics() {
+    const res = await fetchAnalytics();
+    if (res.data) setAnalytics(res.data);
   }
 
   useEffect(() => {
+    fetchHealth().then(setHealth);
     refreshHandoffs();
   }, []);
+
+  useEffect(() => {
+    if (voiceState === "idle") {
+      setElapsedSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [voiceState !== "idle"]);
+
+  function formatTimer(sec: number) {
+    const m = String(Math.floor(sec / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  }
+
+  function clearCheckingTimer() {
+    if (checkingTimerRef.current !== null) {
+      window.clearTimeout(checkingTimerRef.current);
+      checkingTimerRef.current = null;
+    }
+    setStillChecking(false);
+  }
 
   function playPcm16Chunk(buffer: ArrayBuffer) {
     if (!audioCtxRef.current) {
@@ -90,6 +136,7 @@ export function App() {
   }
 
   async function startCall() {
+    setMicError(null);
     const res = await createSession(language);
     if (!res.data) return;
     const { session_id, ws_url } = res.data;
@@ -100,6 +147,7 @@ export function App() {
     setWorkflowState("IDLE");
     setAuthState("UNAUTHENTICATED");
     setSimulatedSms(null);
+    setPendingConfirm(null);
 
     const ws = new WebSocket(buildWsUrl(ws_url));
     ws.binaryType = "arraybuffer";
@@ -107,7 +155,7 @@ export function App() {
 
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "session.start", lang_pref: language }));
-      setAgentState("listening");
+      setVoiceState("listening");
     };
 
     ws.onmessage = (ev) => {
@@ -120,21 +168,32 @@ export function App() {
         addLine("system", msg.disclosure);
       } else if (msg.type === "transcript.final") {
         addLine("caller", msg.text);
-        setAgentState("thinking");
+        setVoiceState("thinking");
+        clearCheckingTimer();
+        checkingTimerRef.current = window.setTimeout(() => setStillChecking(true), 3000);
       } else if (msg.type === "agent.text") {
+        clearCheckingTimer();
         currentTurnIdRef.current = msg.turn_id;
         addLine("agent", msg.text);
+      } else if (msg.type === "confirmation.request") {
+        setPendingConfirm({ text: msg.text, ttl: msg.ttl_s || 120 });
+        setVoiceState("awaiting_confirmation");
       } else if (msg.type === "tts.start") {
         ttsSampleRateRef.current = msg.sample_rate || appConfig.audioSampleRate;
         playStartMsRef.current = performance.now();
         nextPlayTimeRef.current = 0;
-        setAgentState("speaking");
+        setVoiceState("speaking");
       } else if (msg.type === "tts.end") {
-        setAgentState("listening");
+        setVoiceState((prev) =>
+          prev === "awaiting_confirmation" ? "awaiting_confirmation" : "listening"
+        );
         refreshAudit(session_id);
       } else if (msg.type === "state.update") {
         setWorkflowState(msg.workflow_state);
         setAuthState(msg.auth_state);
+        if (msg.workflow_state !== "AWAITING_CONFIRMATION") {
+          setPendingConfirm(null);
+        }
       } else if (msg.type === "tool.event") {
         setToolEvents((prev) => [
           ...prev,
@@ -148,24 +207,28 @@ export function App() {
       } else if (msg.type === "secure_input.request") {
         setOtpOpen(true);
       } else if (msg.type === "handoff.created") {
-        addLine("system", `Transferred to ${msg.department} (Ref: ${msg.ref})`);
+        setVoiceState("transferring");
+        addLine("system", `Transferring to ${msg.department} (Ref: ${msg.ref})`);
         refreshHandoffs();
       }
     };
 
     ws.onclose = () => {
+      clearCheckingTimer();
       stopMic();
-      setAgentState("idle");
+      setVoiceState("idle");
     };
   }
 
   function endCall() {
+    clearCheckingTimer();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "session.end" }));
       wsRef.current.close();
     }
     stopMic();
-    setAgentState("idle");
+    setVoiceState("idle");
+    setPendingConfirm(null);
     refreshAudit();
   }
 
@@ -176,146 +239,259 @@ export function App() {
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    streamRef.current = stream;
-    const ctx = new AudioContext();
-    audioCtxRef.current = ctx;
-    await ctx.audioWorklet.addModule("/pcm-processor.js");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      setMicError(null);
+      streamRef.current = stream;
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      await ctx.audioWorklet.addModule("/pcm-processor.js");
 
-    const source = ctx.createMediaStreamSource(stream);
-    const worklet = new AudioWorkletNode(ctx, "pcm-capture-processor", {
-      processorOptions: { targetSampleRate: appConfig.audioSampleRate },
-    });
+      const source = ctx.createMediaStreamSource(stream);
+      const worklet = new AudioWorkletNode(ctx, "pcm-capture-processor", {
+        processorOptions: { targetSampleRate: appConfig.audioSampleRate },
+      });
 
-    worklet.port.onmessage = (e) => {
-      const { pcm16, rms } = e.data as { pcm16: ArrayBuffer; rms: number };
-      if (agentState === "speaking" && rms >= appConfig.bargeInThreshold) {
-        const playedMs = Math.round(performance.now() - playStartMsRef.current);
-        wsRef.current?.send(
-          JSON.stringify({
-            type: "barge_in",
-            turn_id: currentTurnIdRef.current,
-            played_ms: playedMs,
-          })
-        );
-        setAgentState("listening");
-      }
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(pcm16);
-      }
-    };
+      worklet.port.onmessage = (e) => {
+        const { pcm16, rms } = e.data as { pcm16: ArrayBuffer; rms: number };
+        setMicRms(rms);
+        if (voiceState === "speaking" && rms >= appConfig.bargeInThreshold) {
+          const playedMs = Math.round(performance.now() - playStartMsRef.current);
+          wsRef.current?.send(
+            JSON.stringify({
+              type: "barge_in",
+              turn_id: currentTurnIdRef.current,
+              played_ms: playedMs,
+            })
+          );
+          setTranscript((prev) =>
+            prev.map((line, i) =>
+              i === prev.length - 1 && line.role === "agent"
+                ? { ...line, interrupted: true }
+                : line
+            )
+          );
+          setVoiceState("listening");
+        }
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(pcm16);
+        }
+      };
 
-    source.connect(worklet);
-    setMicActive(true);
+      source.connect(worklet);
+      setMicActive(true);
+    } catch {
+      setMicError(t.controls.micDenied);
+    }
   }
 
   function stopMic() {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current?.getTracks().forEach((tr) => tr.stop());
     streamRef.current = null;
     setMicActive(false);
+    setMicRms(0);
   }
 
-  function sendTextFallback(e: React.FormEvent) {
+  function sendText(text: string) {
+    if (!text.trim() || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "text.input", text: text.trim() }));
+  }
+
+  function handleTextSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!textInput.trim() || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(JSON.stringify({ type: "text.input", text: textInput.trim() }));
+    sendText(textInput);
     setTextInput("");
   }
 
+  const providers = health?.providers ?? {};
+  const providerList = ["stt", "tts", "llm", "db"];
+
   return (
     <div className="app-shell">
-      <div className="sim-banner" role="banner">
-        SIMULATED INTEGRATION — Synthetic data only. No real core banking or live SMS is used.
-      </div>
-
       <header className="top-bar">
-        <h1>Voice Agent</h1>
-        <nav className="nav-tabs">
-          <button
-            type="button"
-            className={activeTab === "console" ? "btn-primary" : "btn-secondary"}
-            onClick={() => setActiveTab("console")}
-          >
-            Call Console
-          </button>
-          <button
-            type="button"
-            className={activeTab === "desk" ? "btn-primary" : "btn-secondary"}
-            onClick={() => {
-              setActiveTab("desk");
-              refreshHandoffs();
-            }}
-          >
-            Agent Desk ({handoffs.length})
-          </button>
-        </nav>
+        <h1>{t.appTitle}</h1>
+        <div className="provider-row">
+          {providerList.map((p) => {
+            const ok = Boolean(health && providers[p]);
+            return (
+              <span key={p} className="provider-dot">
+                <span className={ok ? "dot dot-ok" : "dot dot-down"} />
+                {p.toUpperCase()}: {ok ? "OK" : "Down"}
+              </span>
+            );
+          })}
+          <span className="state-pill">{language.toUpperCase()}</span>
+        </div>
       </header>
 
-      {activeTab === "console" ? (
-        <main className="grid-two">
-          <section className="panel">
+      <div className="sim-banner" role="banner">
+        {t.simulatedBanner}
+      </div>
+
+      <nav className="nav-tabs" aria-label="Primary navigation">
+        {(
+          [
+            ["console", t.tabs.call],
+            ["backoffice", t.tabs.backOffice],
+            ["desk", `${t.tabs.agentDesk} (${handoffs.length})`],
+            ["analytics", t.tabs.analytics],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={activeTab === id ? "tab-btn active" : "tab-btn"}
+            onClick={() => {
+              setActiveTab(id);
+              if (id === "desk") refreshHandoffs();
+              if (id === "analytics") refreshAnalytics();
+              if (id === "backoffice") refreshAudit();
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {activeTab === "console" && (
+        <main className="call-layout">
+          <section className="panel stack">
             <div className="panel-header">
-              <h2>Call Console</h2>
-              <span className="state-badge">{agentState.toUpperCase()}</span>
+              <h2>{t.tabs.call}</h2>
+              <span className="muted tabular">{formatTimer(elapsedSec)}</span>
             </div>
 
-            <div className="controls-row">
-              <select
-                aria-label="Language"
-                value={language}
-                onChange={(e) => setLanguage(e.target.value as "en" | "hi" | "hinglish")}
-                disabled={sessionId !== null && agentState !== "idle"}
-              >
-                <option value="en">English</option>
-                <option value="hi">Hindi</option>
-                <option value="hinglish">Hinglish</option>
-              </select>
+            <StatePill state={voiceState} label={t.states[voiceState]} />
+            <LevelMeter rms={micRms} active={micActive} />
 
-              {agentState === "idle" ? (
-                <button type="button" className="btn-primary" onClick={startCall}>
-                  Start Call
+            <label htmlFor="lang-select">{t.controls.language}</label>
+            <select
+              id="lang-select"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as "en" | "hi" | "hinglish")}
+              disabled={voiceState !== "idle"}
+            >
+              <option value="en">English</option>
+              <option value="hi">Hindi</option>
+              <option value="hinglish">Hinglish</option>
+            </select>
+
+            {voiceState === "idle" ? (
+              <button type="button" className="btn-primary" onClick={startCall}>
+                {t.controls.startCall}
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn-secondary" onClick={toggleMic}>
+                  {micActive ? t.controls.mute : t.controls.unmute}
                 </button>
-              ) : (
-                <>
-                  <button type="button" className="btn-secondary" onClick={toggleMic}>
-                    {micActive ? "Mute Mic" : "Enable Mic"}
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={() => setOtpOpen(true)}>
-                    Verify OTP
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={endCall}>
-                    End Call
-                  </button>
-                </>
-              )}
+                <button type="button" className="btn-secondary" onClick={() => setOtpOpen(true)}>
+                  {t.controls.verifyOtp}
+                </button>
+                <button type="button" className="btn-secondary" onClick={endCall}>
+                  {t.controls.endCall}
+                </button>
+              </>
+            )}
+
+            {micError && <div className="error-note">{micError}</div>}
+          </section>
+
+          <section className="panel">
+            <div className="panel-header">
+              <h2>{t.labels.liveTranscript}</h2>
+              {stillChecking && <span className="muted">{t.controls.stillChecking}</span>}
             </div>
 
             <div className="transcript-box" aria-live="polite">
               {transcript.length === 0 ? (
-                <p className="muted">Click Start Call to begin.</p>
+                <p className="muted">{t.labels.emptyTranscript}</p>
               ) : (
                 transcript.map((line) => (
                   <div key={line.id} className={`msg msg-${line.role}`}>
                     <strong>{line.role.toUpperCase()}:</strong> {line.text}
+                    {line.interrupted && (
+                      <span className="tag-interrupted">{t.labels.interruptedTag}</span>
+                    )}
                   </div>
                 ))
               )}
             </div>
 
-            <form className="text-fallback" onSubmit={sendTextFallback}>
+            {pendingConfirm && (
+              <ConfirmationCard
+                text={pendingConfirm.text}
+                ttlSeconds={pendingConfirm.ttl}
+                yesLabel={t.controls.yesProceed}
+                noLabel={t.controls.noCancel}
+                onConfirm={() => {
+                  sendText("yes");
+                  setPendingConfirm(null);
+                }}
+                onCancel={() => {
+                  sendText("no");
+                  setPendingConfirm(null);
+                }}
+              />
+            )}
+
+            <form className="text-fallback" onSubmit={handleTextSubmit}>
               <input
                 type="text"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
-                placeholder="Type a message (text-mode fallback)..."
-                disabled={agentState === "idle"}
+                placeholder={t.controls.textPlaceholder}
+                disabled={voiceState === "idle"}
               />
-              <button type="submit" className="btn-primary" disabled={agentState === "idle"}>
-                Send
+              <button type="submit" className="btn-primary" disabled={voiceState === "idle"}>
+                {t.controls.send}
               </button>
             </form>
           </section>
 
+          <aside className="panel stack">
+            <div className="panel-header">
+              <h2>{t.labels.systemStatus}</h2>
+              <span className="muted">
+                {authState === "AUTHENTICATED" ? t.labels.verified : t.labels.unverified}
+              </span>
+            </div>
+
+            <WorkflowStepper workflowState={workflowState} authState={authState} />
+
+            <div className="subpanel">
+              <h3>
+                {t.labels.toolCalls} ({toolEvents.length})
+              </h3>
+              {toolEvents.length === 0 ? (
+                <p className="muted">None</p>
+              ) : (
+                <ul className="plain-list">
+                  {toolEvents.slice(-5).map((te) => (
+                    <li key={te.id}>
+                      <code>{te.name}</code> — {te.status}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {simulatedSms && (
+              <div className="sms-box">
+                <strong>
+                  {t.labels.simulatedSms} ({simulatedSms.maskedMobile})
+                </strong>
+                <div>
+                  OTP: <code>{simulatedSms.otp}</code>
+                </div>
+              </div>
+            )}
+          </aside>
+        </main>
+      )}
+
+      {activeTab === "backoffice" && (
+        <main>
           <BackOfficePanel
             sessionId={sessionId}
             workflowState={workflowState}
@@ -326,9 +502,22 @@ export function App() {
             onRefreshAudit={() => refreshAudit()}
           />
         </main>
-      ) : (
+      )}
+
+      {activeTab === "desk" && (
         <main>
           <AgentDesk handoffs={handoffs} onRefresh={refreshHandoffs} />
+        </main>
+      )}
+
+      {activeTab === "analytics" && (
+        <main>
+          <AnalyticsTab
+            data={analytics}
+            emptyLabel={t.labels.notEnoughData}
+            refreshLabel={t.controls.refresh}
+            onRefresh={refreshAnalytics}
+          />
         </main>
       )}
 
@@ -340,7 +529,7 @@ export function App() {
           onOtpIssued={(maskedMobile, otp) => setSimulatedSms({ maskedMobile, otp })}
           onVerified={() => {
             setAuthState("AUTHENTICATED");
-            addLine("system", "Verification complete. You may now continue.");
+            addLine("system", "Verification complete.");
             refreshAudit();
           }}
         />
