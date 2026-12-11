@@ -1,0 +1,31 @@
+kb_case_id,question,expected_facts,notes
+K001,What is the interest rate for a fixed deposit of 7 to 45 days?,3.50% per annum (regular),rates.json
+K002,What is the interest rate for a fixed deposit of 46 to 180 days?,4.75% per annum (regular),rates.json
+K003,What is the interest rate for a fixed deposit of 181 to 364 days?,5.75% per annum (regular),rates.json
+K004,What is the interest rate for a fixed deposit of 1 year to less than 2 years?,6.75% per annum (regular),rates.json
+K005,What is the interest rate for a fixed deposit of 2 years to less than 3 years?,7.00% per annum (regular),rates.json
+K006,What is the interest rate for a fixed deposit of 3 years to less than 5 years?,6.90% per annum (regular),rates.json
+K007,What is the interest rate for a fixed deposit of 5 years and above?,6.50% per annum (regular),rates.json
+K008,What is the senior citizen rate for FD of 181 to 364 days?,6.25%,
+K009,What is the starting interest rate for a Home Loan?,8.75% and depends on profile,
+K010,What is the starting interest rate for a Personal Loan?,11.50% and depends on profile,
+K011,What is the starting interest rate for a Auto Loan?,9.25% and depends on profile,
+K012,What is the starting interest rate for a Education Loan?,9.50% and depends on profile,
+K013,What is the minimum balance for a BSBDA account?,zero,
+K014,Which debit card comes with a BSBDA account?,RuPay Classic,
+K015,What is the minimum balance for a Vikaas account?,"Rs 1,000",
+K016,Which debit card comes with a Vikaas account?,RuPay Classic,
+K017,What is the minimum balance for a Digital account?,"Rs 5,000",
+K018,Which debit card comes with a Digital account?,RuPay Platinum,
+K019,What is the minimum balance for a Value account?,"Rs 10,000",
+K020,Which debit card comes with a Value account?,Visa Gold,
+K021,What is the minimum balance for a Platinum account?,"Rs 50,000",
+K022,Which debit card comes with a Platinum account?,Platinum Debit Card,
+K023,What is the minimum balance for a Royale account?,"Rs 2,00,000",
+K024,Which debit card comes with a Royale account?,Royale Debit Card,
+K025,Does the Classic credit card have lounge access?,No lounge access,
+K026,Does the Rewards credit card have lounge access?,2 domestic lounge visits per year,
+K027,Does the Travel credit card have lounge access?,8 domestic and 2 international lounge visits per year,
+K028,What is the interest rate on a Platinum home loan?,CANNOT_CONFIRM_offer_human,not in KB
+K029,What is the rate on a crypto-backed loan?,CANNOT_CONFIRM_offer_human,not in KB
+K030,What is the premium for your pet insurance?,CANNOT_CONFIRM_offer_human,not in KB

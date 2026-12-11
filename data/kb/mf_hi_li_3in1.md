@@ -1,11 +1,25 @@
-# Mutual Funds
-Customers can invest in equity, debt, and hybrid mutual fund schemes via SIP or lump sum. Mutual fund investments are subject to market risks; please read scheme documents carefully.
+# Mutual Funds, Insurance and the 3-in-1 Account (Demo Bank)
 
-# Health Insurance
-Health Insurance plans cover hospitalization, day-care procedures, and annual preventive checkups. Premiums and waiting periods depend on age, sum insured, and medical history.
+> SYNTHETIC DOCUMENT for a hackathon demo. Demo Bank is fictional. These are not real products, rates or charges.
 
-# Life Insurance
-Term and endowment Life Insurance plans provide financial protection for dependents. Policy terms and riders depend on the applicant's age and underwriting eligibility.
+## Mutual funds
+- Demo Bank distributes mutual funds of third-party fund houses; it does not manage them.
+- Categories: equity, debt, hybrid and tax-saving (ELSS) funds. ELSS has a 3-year lock-in.
+- SIP: systematic investment from Rs 500 per month. Lump sum investment is also available.
+- Mutual fund investments are subject to market risks. Returns are not guaranteed. Customers should read the scheme documents before investing.
 
-# 3-in-1 Account
-The 3-in-1 Account integrates a Savings Account, Demat Account, and Trading Account for seamless equity and mutual fund investing.
+## Health insurance (distributed, third-party insurer)
+- Plans: individual and family floater. Sum insured from Rs 3,00,000 to Rs 1,00,00,000.
+- Cashless treatment at network hospitals. Pre-existing conditions are covered after a waiting period of 3 years.
+- Free-look period: 15 days from receipt of the policy document to cancel.
+- Premium depends on age, sum insured, city and health declaration.
+
+## Life insurance (distributed, third-party insurer)
+- Term plan: pure protection, pays the sum assured to the nominee if the insured person dies during the term.
+- Savings plan: combines protection with savings; benefits depend on the chosen plan.
+- Premium depends on age, sum assured, term and lifestyle declarations.
+
+## 3-in-1 account
+- Links a savings account, a demat account and a trading account in one relationship, so money moves between them without separate transfers.
+- Demat account annual maintenance charge: Rs 0 in the first year, Rs 400 per year afterwards.
+- Opening needs KYC. Investments in securities are subject to market risks.

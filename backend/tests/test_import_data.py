@@ -146,11 +146,42 @@ def test_import_rejects_unknown_transaction_account(tmp_path: Path):
 
 
 def test_generated_synthetic_workbook_strict_import():
-    xlsx = Path(__file__).resolve().parents[2] / "data" / "raw" / "Inbound_Voice_Agent_Dummy_Data.xlsx"
-    assert xlsx.exists()
+    import csv
+
+    data_raw = Path(__file__).resolve().parents[2] / "data" / "raw"
+    xlsx = data_raw / "Inbound_Voice_Agent_Dummy_Data.xlsx"
+    cm_csv = data_raw / "customer_master.csv"
+    tx_csv = data_raw / "last_5_transactions.csv"
+    assert xlsx.exists() and cm_csv.exists() and tx_csv.exists()
+
+    with cm_csv.open(encoding="utf-8") as f:
+        cm_rows = list(csv.DictReader(f))
+    with tx_csv.open(encoding="utf-8") as f:
+        tx_rows = list(csv.DictReader(f))
+
+    expected_customers = len(cm_rows)
+    expected_transactions = len(tx_rows)
+    expected_accounts = sum(
+        1
+        for r in cm_rows
+        for slot in ("Acct1_Number", "Acct2_Number", "Acct3_Number")
+        if str(r.get(slot, "")).strip()
+    )
+    expected_fds = sum(1 for r in cm_rows if str(r.get("FD_Balance", "")).strip())
+    expected_loans = sum(1 for r in cm_rows if str(r.get("Loan_Balance", "")).strip())
+    expected_ccs = sum(1 for r in cm_rows if str(r.get("CC_Last4", "")).strip())
+
     db = _sqlite_session()
-    stats = import_workbook(xlsx, db, strict_counts=True)
-    assert stats.customers == 100
-    assert stats.transactions == 1742
-    assert stats.debit_cards == 100
-    assert stats.accounts >= 100
+    stats = import_workbook(
+        xlsx,
+        db,
+        strict_counts=True,
+        expected_customers=expected_customers,
+        expected_transactions=expected_transactions,
+    )
+    assert stats.customers == expected_customers
+    assert stats.accounts == expected_accounts
+    assert stats.transactions == expected_transactions
+    assert stats.deposits == expected_fds
+    assert stats.loans == expected_loans
+    assert stats.credit_cards == expected_ccs

@@ -1,15 +1,354 @@
 {
-  "as_of": "2026-04-23",
-  "rates": [
-    { "product": "Savings Account", "tenor": "Up to INR 1 Lakh", "rate": "3.00% p.a." },
-    { "product": "Savings Account", "tenor": "Above INR 1 Lakh", "rate": "3.50% p.a." },
-    { "product": "Fixed Deposit", "tenor": "7 days to 90 days", "rate": "4.50% p.a." },
-    { "product": "Fixed Deposit", "tenor": "91 days to 180 days", "rate": "5.50% p.a." },
-    { "product": "Fixed Deposit", "tenor": "1 year", "rate": "7.10% p.a." },
-    { "product": "Fixed Deposit", "tenor": "2 years to 3 years", "rate": "7.25% p.a." },
-    { "product": "Fixed Deposit", "tenor": "5 years", "rate": "7.00% p.a." },
-    { "product": "Home Loan", "tenor": "Floating", "rate": "8.65% p.a. onwards" },
-    { "product": "Personal Loan", "tenor": "12 to 60 months", "rate": "11.25% p.a. onwards" },
-    { "product": "Auto Loan", "tenor": "12 to 84 months", "rate": "9.15% p.a. onwards" }
+  "bank": "Demo Bank",
+  "synthetic": true,
+  "effective_date": "2026-04-23",
+  "rows": [
+    {
+      "category": "savings",
+      "product": "BSBDA",
+      "segment": "all",
+      "metric": "interest_rate_pa",
+      "value": 2.5,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "BSBDA",
+      "segment": "all",
+      "metric": "monthly_average_balance",
+      "value": 0,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Vikaas",
+      "segment": "all",
+      "metric": "interest_rate_pa",
+      "value": 2.75,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Vikaas",
+      "segment": "all",
+      "metric": "monthly_average_balance",
+      "value": 1000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Digital",
+      "segment": "all",
+      "metric": "interest_rate_pa",
+      "value": 3.0,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Digital",
+      "segment": "all",
+      "metric": "monthly_average_balance",
+      "value": 5000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Value",
+      "segment": "all",
+      "metric": "interest_rate_pa",
+      "value": 3.0,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Value",
+      "segment": "all",
+      "metric": "monthly_average_balance",
+      "value": 10000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Platinum",
+      "segment": "all",
+      "metric": "interest_rate_pa",
+      "value": 3.25,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Platinum",
+      "segment": "all",
+      "metric": "monthly_average_balance",
+      "value": 50000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Royale",
+      "segment": "all",
+      "metric": "interest_rate_pa",
+      "value": 3.5,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "savings",
+      "product": "Royale",
+      "segment": "all",
+      "metric": "monthly_average_balance",
+      "value": 200000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "7 to 45 days",
+      "metric": "interest_rate_pa",
+      "value": 3.5,
+      "unit": "percent",
+      "tenor_months": null,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "7 to 45 days (senior citizen)",
+      "metric": "interest_rate_pa",
+      "value": 4.0,
+      "unit": "percent",
+      "tenor_months": null,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "46 to 180 days",
+      "metric": "interest_rate_pa",
+      "value": 4.75,
+      "unit": "percent",
+      "tenor_months": null,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "46 to 180 days (senior citizen)",
+      "metric": "interest_rate_pa",
+      "value": 5.25,
+      "unit": "percent",
+      "tenor_months": null,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "181 to 364 days",
+      "metric": "interest_rate_pa",
+      "value": 5.75,
+      "unit": "percent",
+      "tenor_months": 6,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "181 to 364 days (senior citizen)",
+      "metric": "interest_rate_pa",
+      "value": 6.25,
+      "unit": "percent",
+      "tenor_months": 6,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "1 year to less than 2 years",
+      "metric": "interest_rate_pa",
+      "value": 6.75,
+      "unit": "percent",
+      "tenor_months": 12,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "1 year to less than 2 years (senior citizen)",
+      "metric": "interest_rate_pa",
+      "value": 7.25,
+      "unit": "percent",
+      "tenor_months": 12,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "2 years to less than 3 years",
+      "metric": "interest_rate_pa",
+      "value": 7.0,
+      "unit": "percent",
+      "tenor_months": 24,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "2 years to less than 3 years (senior citizen)",
+      "metric": "interest_rate_pa",
+      "value": 7.5,
+      "unit": "percent",
+      "tenor_months": 24,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "3 years to less than 5 years",
+      "metric": "interest_rate_pa",
+      "value": 6.9,
+      "unit": "percent",
+      "tenor_months": 36,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "3 years to less than 5 years (senior citizen)",
+      "metric": "interest_rate_pa",
+      "value": 7.4,
+      "unit": "percent",
+      "tenor_months": 36,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "5 years and above",
+      "metric": "interest_rate_pa",
+      "value": 6.5,
+      "unit": "percent",
+      "tenor_months": 60,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "term_deposit",
+      "product": "Fixed Deposit",
+      "segment": "5 years and above (senior citizen)",
+      "metric": "interest_rate_pa",
+      "value": 7.0,
+      "unit": "percent",
+      "tenor_months": 60,
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "loan",
+      "product": "Home Loan",
+      "segment": "starting_rate",
+      "metric": "interest_rate_pa",
+      "value": 8.75,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "loan",
+      "product": "Personal Loan",
+      "segment": "starting_rate",
+      "metric": "interest_rate_pa",
+      "value": 11.5,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "loan",
+      "product": "Auto Loan",
+      "segment": "starting_rate",
+      "metric": "interest_rate_pa",
+      "value": 9.25,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "loan",
+      "product": "Education Loan",
+      "segment": "starting_rate",
+      "metric": "interest_rate_pa",
+      "value": 9.5,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "credit_card",
+      "product": "Classic",
+      "segment": "annual_fee",
+      "metric": "fee",
+      "value": 500,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "credit_card",
+      "product": "Classic",
+      "segment": "fee_waiver_spend",
+      "metric": "spend",
+      "value": 50000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "credit_card",
+      "product": "Rewards",
+      "segment": "annual_fee",
+      "metric": "fee",
+      "value": 1000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "credit_card",
+      "product": "Rewards",
+      "segment": "fee_waiver_spend",
+      "metric": "spend",
+      "value": 100000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "credit_card",
+      "product": "Travel",
+      "segment": "annual_fee",
+      "metric": "fee",
+      "value": 2500,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "credit_card",
+      "product": "Travel",
+      "segment": "fee_waiver_spend",
+      "metric": "spend",
+      "value": 250000,
+      "unit": "INR",
+      "effective_date": "2026-04-23"
+    },
+    {
+      "category": "credit_card",
+      "product": "All",
+      "segment": "interest_on_outstanding",
+      "metric": "rate_per_month",
+      "value": 3.6,
+      "unit": "percent",
+      "effective_date": "2026-04-23"
+    }
   ]
 }

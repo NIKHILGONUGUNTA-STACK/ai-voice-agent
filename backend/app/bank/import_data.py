@@ -234,6 +234,7 @@ def import_workbook(
             acct_num = _pick(
                 row,
                 cm_dd,
+                f"acct{slot}_number",
                 f"account_{slot}_number",
                 f"savings_account_{slot}_number",
                 f"acct_{slot}_number",
@@ -246,6 +247,7 @@ def import_workbook(
                 _pick(
                     row,
                     cm_dd,
+                    f"acct{slot}_type",
                     f"account_{slot}_type",
                     f"savings_account_{slot}_type",
                     f"acct_{slot}_type",
@@ -257,6 +259,7 @@ def import_workbook(
                 _pick(
                     row,
                     cm_dd,
+                    f"acct{slot}_balance",
                     f"account_{slot}_balance",
                     f"savings_account_{slot}_balance",
                     f"acct_{slot}_balance",
@@ -327,22 +330,39 @@ def import_workbook(
         if dc_last4_raw is not None and str(dc_last4_raw).strip() not in ("", "-", "NA", "N/A", "None"):
             if primary_acct_id is None:
                 raise ValueError(f"Debit card present for {customer_id} with no savings account")
+            linked_acct_raw = _pick(row, cm_dd, "debit_card_linked_account")
+            linked_acct_id = (
+                acct_number_to_id.get(str(linked_acct_raw).strip(), primary_acct_id)
+                if linked_acct_raw
+                else primary_acct_id
+            )
             dc_type_raw = _pick(row, cm_dd, "debit_card_type", "dc_type")
-            expected_type = expected_debit_card_type(acct_id_to_type[primary_acct_id])
+            expected_type = expected_debit_card_type(acct_id_to_type[linked_acct_id])
             dc_type = str(dc_type_raw).strip() if dc_type_raw else expected_type
             if dc_type.lower() != expected_type.lower():
                 raise ValueError(
-                    f"Debit card type mismatch for {customer_id}: account={acct_id_to_type[primary_acct_id]!r} "
+                    f"Debit card type mismatch for {customer_id}: account={acct_id_to_type[linked_acct_id]!r} "
                     f"expects {expected_type!r}, got {dc_type!r}"
                 )
+            raw_status = str(_pick(row, cm_dd, "debit_card_status") or "ACTIVE").strip().upper()
+            block_mode = None
+            if "PERM" in raw_status:
+                dc_status = "BLOCKED"
+                block_mode = "permanent"
+            elif "TEMP" in raw_status or "BLOCK" in raw_status:
+                dc_status = "BLOCKED"
+                block_mode = "temporary"
+            else:
+                dc_status = raw_status
             db.add(
                 DebitCard(
                     card_id=f"{customer_id}_dc_1",
                     customer_id=customer_id,
-                    account_id=primary_acct_id,
+                    account_id=linked_acct_id,
                     last4=_last4(dc_last4_raw),
                     card_type=expected_type,
-                    status="ACTIVE",
+                    status=dc_status,
+                    block_mode=block_mode,
                     ecom_enabled=_to_bool(_pick(row, cm_dd, "ecom_status", "ecom_enabled", "ecom")),
                     pos_enabled=_to_bool(_pick(row, cm_dd, "pos_status", "pos_enabled", "pos")),
                     atm_enabled=_to_bool(_pick(row, cm_dd, "atm_status", "atm_enabled", "atm")),
@@ -362,7 +382,7 @@ def import_workbook(
                     card_id=f"{customer_id}_cc_1",
                     customer_id=customer_id,
                     last4=_last4(cc_last4_raw),
-                    card_type=str(_pick(row, cm_dd, "credit_card_type", "cc_type") or "Standard").strip(),
+                    card_type=str(_pick(row, cm_dd, "cc_card_type", "credit_card_type", "cc_type") or "Standard").strip(),
                     outstanding=_to_decimal(_pick(row, cm_dd, "credit_card_outstanding", "cc_outstanding")),
                     credit_limit=_to_decimal(_pick(row, cm_dd, "credit_card_limit", "cc_limit", "limit")),
                     due_date=cc_due,
