@@ -120,18 +120,19 @@ if __name__ == "__main__":
 
     from app.config import get_settings
     from app.db.session import AsyncSessionLocal
-    from app.kb.providers import FakeEmbeddingProvider
+    from app.runtime import build_embedding_provider
 
     async def _run() -> None:
         settings = get_settings()
+        embedder = build_embedding_provider(settings)
         async with AsyncSessionLocal() as db:
             res = await ingest_directory(
                 db,
-                FakeEmbeddingProvider(),
+                embedder,
                 settings.kb_data_dir,
                 effective_date=date(2026, 4, 23),
             )
             await db.commit()
-            print(f"Ingested KB documents: {res}")
+            print(f"Ingested KB documents ({settings.embedding_provider}): {res}")
 
     asyncio.run(_run())

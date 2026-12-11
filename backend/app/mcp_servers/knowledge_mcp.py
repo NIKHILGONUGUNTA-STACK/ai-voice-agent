@@ -9,9 +9,9 @@ from mcp.server.mcpserver import MCPServer
 
 from app.config import get_settings
 from app.db.session import AsyncSessionLocal
-from app.kb.providers import FakeEmbeddingProvider
 from app.kb.rates import RatesLookup
 from app.kb.retriever import KBRetriever
+from app.runtime import build_embedding_provider
 
 mcp = MCPServer("knowledge-mcp")
 
@@ -26,7 +26,7 @@ async def search_banking_knowledge(
     async with AsyncSessionLocal() as db:
         retriever = KBRetriever(
             db,
-            FakeEmbeddingProvider(),
+            build_embedding_provider(settings),
             min_similarity=settings.kb_min_similarity,
         )
         return await retriever.search(query, product_type=product_type)

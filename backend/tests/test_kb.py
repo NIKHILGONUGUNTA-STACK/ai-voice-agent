@@ -1,16 +1,20 @@
 import json
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import Text, TypeDecorator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.config import Settings
 from app.db.models import KBChunk, KBDocument
 from app.kb.ingest import ingest_document
-from app.kb.providers import FakeEmbeddingProvider
+from app.kb.providers import FakeEmbeddingProvider, GeminiEmbeddingProvider
 from app.kb.rates import RatesLookup
 from app.kb.retriever import KBRetriever
 from app.mcp_servers.handoff_mcp import route_department
+from app.runtime import build_embedding_provider
 
 
 class _JsonVec(TypeDecorator):
@@ -95,3 +99,24 @@ def test_handoff_department_routing():
     assert route_department("Savings account closure") == "Account Services"
     assert route_department("Mutual fund SIP query") == "Wealth and Insurance"
     assert route_department("General question") == "General Support"
+
+
+async def test_gemini_embedding_provider_and_factory():
+    class _FakeModels:
+        async def embed_content(self, *, model, contents, config):
+            return SimpleNamespace(
+                embeddings=[SimpleNamespace(values=[3.0, 4.0] + [0.0] * 766) for _ in contents]
+            )
+
+    fake_client = SimpleNamespace(aio=SimpleNamespace(models=_FakeModels()))
+    emb = GeminiEmbeddingProvider(api_key="test-key", client=fake_client)
+    vecs = await emb.embed(["hello world"])
+    assert len(vecs) == 1
+    assert len(vecs[0]) == 768
+    assert abs(vecs[0][0] - 0.6) < 1e-6
+
+    with pytest.raises(ValueError, match="EMBEDDING_API_KEY"):
+        build_embedding_provider(Settings(embedding_provider="gemini", embedding_api_key="", llm_api_key=""))
+
+    prov = build_embedding_provider(Settings(embedding_provider="gemini", llm_api_key="test-key"))
+    assert isinstance(prov, GeminiEmbeddingProvider)

@@ -1,4 +1,4 @@
-"""Embedding provider interface and deterministic Fake for offline/tests."""
+"""Embedding provider interface, GeminiEmbeddingProvider, and FakeEmbeddingProvider."""
 
 from __future__ import annotations
 
@@ -6,6 +6,10 @@ import hashlib
 import math
 import re
 from abc import ABC, abstractmethod
+from typing import Any
+
+from google import genai
+from google.genai import types
 
 
 class EmbeddingProvider(ABC):
@@ -14,11 +18,43 @@ class EmbeddingProvider(ABC):
         """Return normalized embedding vectors for each input text."""
 
 
-class FakeEmbeddingProvider(EmbeddingProvider):
-    """Deterministic character-trigram + word-hash embedding (dim=768) for offline tests.
+class GeminiEmbeddingProvider(EmbeddingProvider):
+    """Multilingual embedding provider backed by Gemini (gemini-embedding-001)."""
 
-    Supports English, Hindi (Devanagari), and Hinglish via Unicode character n-grams.
-    """
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "gemini-embedding-001",
+        dim: int = 768,
+        client: Any | None = None,
+    ) -> None:
+        if not api_key and client is None:
+            raise ValueError("EMBEDDING_API_KEY or LLM_API_KEY must be set for Gemini embeddings")
+        self.model = model
+        self.dim = dim
+        self._client = client or genai.Client(api_key=api_key)
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        resp = await self._client.aio.models.embed_content(
+            model=self.model,
+            contents=texts,
+            config=types.EmbedContentConfig(output_dimensionality=self.dim),
+        )
+        out: list[list[float]] = []
+        for emb in resp.embeddings:
+            vals = list(emb.values)
+            norm = math.sqrt(sum(v * v for v in vals))
+            if norm > 0:
+                vals = [v / norm for v in vals]
+            out.append(vals)
+        return out
+
+
+class FakeEmbeddingProvider(EmbeddingProvider):
+    """Deterministic character-trigram + word-hash embedding (dim=768) for offline tests."""
 
     def __init__(self, dim: int = 768) -> None:
         self.dim = dim

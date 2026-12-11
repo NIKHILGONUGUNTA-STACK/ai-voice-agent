@@ -39,6 +39,8 @@ class Settings(BaseSettings):
 
     embedding_provider: str = "fake"
     embedding_api_key: str = ""
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dim: int = 768
 
     tool_timeout_s: float = 3.0
 

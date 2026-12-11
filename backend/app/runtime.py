@@ -16,7 +16,7 @@ from app.agent.llm import FakeLLMProvider, GeminiLLMProvider, LLMProvider
 from app.agent.orchestrator import Orchestrator
 from app.config import Settings
 from app.db.models import Session as DbSession
-from app.kb.providers import EmbeddingProvider, FakeEmbeddingProvider
+from app.kb.providers import EmbeddingProvider, FakeEmbeddingProvider, GeminiEmbeddingProvider
 from app.kb.rates import RatesLookup
 from app.kb.retriever import KBRetriever
 from app.mcp_servers.handoff_mcp import create_handoff_record
@@ -112,7 +112,16 @@ def build_llm_provider(settings: Settings) -> LLMProvider:
 
 
 def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
-    return FakeEmbeddingProvider()
+    provider = settings.embedding_provider.lower().strip()
+    if provider == "gemini":
+        return GeminiEmbeddingProvider(
+            api_key=settings.embedding_api_key or settings.llm_api_key,
+            model=settings.embedding_model,
+            dim=settings.embedding_dim,
+        )
+    if provider == "fake":
+        return FakeEmbeddingProvider(dim=settings.embedding_dim)
+    raise ValueError(f"Unsupported EMBEDDING_PROVIDER: {settings.embedding_provider!r}")
 
 
 def build_orchestrator(
