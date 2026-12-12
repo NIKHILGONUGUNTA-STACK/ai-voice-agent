@@ -75,6 +75,8 @@ export function App() {
   const voiceStateRef = useRef<VoiceUiState>("idle");
   const bargeInFramesRef = useRef<number>(0);
   const userEndedRef = useRef<boolean>(false);
+  const reconnectAttemptsRef = useRef<number>(0);
+  const activeSessionIdRef = useRef<string | null>(null);
   const currentTurnIdRef = useRef<number>(0);
   const playStartMsRef = useRef<number>(0);
   const nextPlayTimeRef = useRef<number>(0);
@@ -188,39 +190,27 @@ export function App() {
     nextPlayTimeRef.current = startAt + audioBuf.duration;
   }
 
-  async function startCall() {
-    userEndedRef.current = false;
-    setMicError(null);
-    setCallEnded(false);
-    // Warm up playback AudioContext on user gesture so browser autoplay never blocks TTS
-    if (!playbackCtxRef.current || playbackCtxRef.current.state === "closed") {
-      playbackCtxRef.current = new AudioContext({ sampleRate: ttsSampleRateRef.current });
-    }
-    if (playbackCtxRef.current.state === "suspended") {
-      await playbackCtxRef.current.resume().catch(() => {});
-    }
-    const res = await createSession("auto");
-    if (!res.data) return;
-    const { session_id, ws_url } = res.data;
-    setSessionId(session_id);
-    setDetectedLang("auto");
-    setTranscript([]);
-    setToolEvents([]);
-    setAuditEvents([]);
-    setWorkflowState("IDLE");
-    setAuthState("UNAUTHENTICATED");
-    setSimulatedSms(null);
-    setPendingConfirm(null);
-    setLastLatency(null);
+  // Placeholder removed — startCall moved below connectWebSocket
 
+  function connectWebSocket(session_id: string, ws_url: string, isReconnect: boolean) {
     const ws = new WebSocket(buildWsUrl(ws_url));
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
+    const pingTimer = window.setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "ping" }));
+      }
+    }, 20000);
+
     ws.onopen = () => {
+      reconnectAttemptsRef.current = 0;
+      setMicError(null);
       ws.send(JSON.stringify({ type: "session.start", lang_pref: "auto" }));
       setVoiceState("listening");
-      void startMic();
+      if (!isReconnect) {
+        void startMic();
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -230,7 +220,11 @@ export function App() {
       }
       const msg = JSON.parse(String(ev.data));
       if (msg.type === "session.ready") {
-        addLine("system", msg.disclosure);
+        if (!isReconnect) {
+          addLine("system", msg.disclosure);
+        }
+      } else if (msg.type === "pong") {
+        return;
       } else if (msg.type === "transcript.final") {
         if (msg.lang) setDetectedLang(msg.lang);
         addLine("caller", msg.text);
@@ -289,8 +283,19 @@ export function App() {
     };
 
     ws.onclose = () => {
+      window.clearInterval(pingTimer);
       clearCheckingTimer();
       stopPlayback();
+      if (!userEndedRef.current && reconnectAttemptsRef.current < 3 && activeSessionIdRef.current) {
+        reconnectAttemptsRef.current += 1;
+        setMicError(`Reconnecting (${reconnectAttemptsRef.current}/3)...`);
+        window.setTimeout(() => {
+          if (!userEndedRef.current && activeSessionIdRef.current) {
+            connectWebSocket(activeSessionIdRef.current, ws_url, true);
+          }
+        }, 800);
+        return;
+      }
       stopMic();
       setVoiceState("idle");
       if (!userEndedRef.current) {
@@ -298,6 +303,36 @@ export function App() {
         addLine("system", "Connection lost. Click Start call to start a new session.");
       }
     };
+  }
+
+  async function startCall() {
+    userEndedRef.current = false;
+    reconnectAttemptsRef.current = 0;
+    setMicError(null);
+    setCallEnded(false);
+    // Warm up playback AudioContext on user gesture so browser autoplay never blocks TTS
+    if (!playbackCtxRef.current || playbackCtxRef.current.state === "closed") {
+      playbackCtxRef.current = new AudioContext({ sampleRate: ttsSampleRateRef.current });
+    }
+    if (playbackCtxRef.current.state === "suspended") {
+      await playbackCtxRef.current.resume().catch(() => {});
+    }
+    const res = await createSession("auto");
+    if (!res.data) return;
+    const { session_id, ws_url } = res.data;
+    activeSessionIdRef.current = session_id;
+    setSessionId(session_id);
+    setDetectedLang("auto");
+    setTranscript([]);
+    setToolEvents([]);
+    setAuditEvents([]);
+    setWorkflowState("IDLE");
+    setAuthState("UNAUTHENTICATED");
+    setSimulatedSms(null);
+    setPendingConfirm(null);
+    setLastLatency(null);
+
+    connectWebSocket(session_id, ws_url, false);
   }
 
   function endCall() {

@@ -268,7 +268,9 @@ async def voice_websocket(
 
                 if ev_type == "session.start":
                     lang_pref = data.get("lang_pref", "auto")
-                    if lang_pref in ("en", "hi", "hinglish", "te", "ta", "auto"):
+                    if lang_pref in ("en", "hi", "hinglish", "te", "ta", "auto") and (
+                        lang_pref != "auto" or not sess.language
+                    ):
                         async with db_lock:
                             sess.language = lang_pref
                             await db.commit()
@@ -277,6 +279,13 @@ async def voice_websocket(
                         "session_id": str(session_id),
                         "disclosure": SIMULATED_DISCLOSURE,
                     })
+                    await _send_json({
+                        "type": "state.update",
+                        "workflow_state": sess.workflow_state,
+                        "auth_state": sess.auth_state,
+                    })
+                elif ev_type == "ping":
+                    await _send_json({"type": "pong"})
                 elif ev_type == "text.input":
                     t0 = turn_mgr.start_timer()
                     text = str(data.get("text", "")).strip()
@@ -319,3 +328,6 @@ async def voice_websocket(
                     break
     except WebSocketDisconnect:
         await _cancel_active_turn()
+    except Exception as exc:  # noqa: BLE001 - log unexpected WS error before closing
+        await _cancel_active_turn()
+        await _send_json({"type": "error", "code": "WS_ERROR", "message": f"Connection error: {exc}"})
