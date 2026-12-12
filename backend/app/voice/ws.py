@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from collections import deque
+from contextlib import suppress
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
@@ -66,14 +67,18 @@ async def voice_websocket(
     pre_roll: deque[bytes] = deque(maxlen=15)  # ~300 ms pre-speech buffer
     speech_active = False
     active_turn_task: asyncio.Task[None] | None = None
+    db_lock = asyncio.Lock()
 
     async def _send_json(payload: dict) -> None:
-        await websocket.send_text(json.dumps(payload))
+        with suppress(Exception):
+            await websocket.send_text(json.dumps(payload))
 
-    def _cancel_active_turn() -> None:
+    async def _cancel_active_turn() -> None:
         nonlocal active_turn_task
         if active_turn_task is not None and not active_turn_task.done():
             active_turn_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await active_turn_task
         active_turn_task = None
 
     async def _stream_tts(turn_id: int, text: str, lang: str, t_start: float, stt_ms: float, llm_ms: float) -> None:
@@ -105,6 +110,8 @@ async def voice_websocket(
         except asyncio.CancelledError:
             playback.cancelled = True
             raise
+        except Exception as exc:  # noqa: BLE001 - never drop WS call on transient TTS error
+            await _send_json({"type": "error", "code": "TTS_ERROR", "message": f"Voice synthesis error: {exc}"})
         finally:
             total_ttfa = turn_mgr.elapsed_ms(t_start)
             await _send_json({"type": "tts.end", "turn_id": turn_id})
@@ -127,60 +134,69 @@ async def voice_websocket(
             )
 
     async def _process_user_text(user_text: str, lang: str | None, confidence: float, stt_ms: float, t_start: float) -> None:
-        # Refresh session auth_state from DB in case REST OTP verify updated it
-        await db.refresh(sess)
-        turn_id = turn_mgr.next_turn_id()
-        llm_t0 = turn_mgr.start_timer()
-        out = await orchestrator.handle_turn(
-            sess,
-            user_text,
-            language=lang,
-            confidence=confidence,
-        )
-        llm_ms = turn_mgr.elapsed_ms(llm_t0)
-        await db.commit()
-
-        for te in out.tool_events:
-            await _send_json({
-                "type": "tool.event",
-                "name": te["name"],
-                "tool_class": te.get("class", "read"),
-                "status": te["status"],
-                "latency_ms": te.get("latency_ms", 0),
-            })
-        if sess.auth_state != "AUTHENTICATED" and any(
-            te.get("status") == "auth_required" for te in out.tool_events
-        ):
-            await _send_json({"type": "secure_input.request", "kind": "otp"})
-        if out.handoff:
-            await _send_json({
-                "type": "handoff.created",
-                "ref": out.handoff["handoff_ref"],
-                "department": out.handoff["department"],
-            })
-
-        await _send_json({
-            "type": "state.update",
-            "workflow_state": out.workflow_state,
-            "auth_state": sess.auth_state,
-        })
-        if out.workflow_state == "AWAITING_CONFIRMATION":
-            await _send_json({
-                "type": "confirmation.request",
-                "text": out.text,
-                "ttl_s": settings.confirmation_ttl_s,
-            })
-        await _send_json({"type": "agent.text", "turn_id": turn_id, "text": out.text})
-
-        task = asyncio.create_task(
-            _stream_tts(turn_id, out.text, sess.language, t_start, stt_ms, llm_ms)
-        )
-        if turn_mgr.active_playback is not None:
-            turn_mgr.active_playback.task = task
         try:
-            await task
+            async with db_lock:
+                # Refresh session auth_state from DB in case REST OTP verify updated it
+                await db.refresh(sess)
+                turn_id = turn_mgr.next_turn_id()
+                llm_t0 = turn_mgr.start_timer()
+                out = await orchestrator.handle_turn(
+                    sess,
+                    user_text,
+                    language=lang,
+                    confidence=confidence,
+                )
+                llm_ms = turn_mgr.elapsed_ms(llm_t0)
+                await db.commit()
+
+            for te in out.tool_events:
+                await _send_json({
+                    "type": "tool.event",
+                    "name": te["name"],
+                    "tool_class": te.get("class", "read"),
+                    "status": te["status"],
+                    "latency_ms": te.get("latency_ms", 0),
+                })
+            if sess.auth_state != "AUTHENTICATED" and any(
+                te.get("status") == "auth_required" for te in out.tool_events
+            ):
+                await _send_json({"type": "secure_input.request", "kind": "otp"})
+            if out.handoff:
+                await _send_json({
+                    "type": "handoff.created",
+                    "ref": out.handoff["handoff_ref"],
+                    "department": out.handoff["department"],
+                })
+
+            await _send_json({
+                "type": "state.update",
+                "workflow_state": out.workflow_state,
+                "auth_state": sess.auth_state,
+            })
+            if out.workflow_state == "AWAITING_CONFIRMATION":
+                await _send_json({
+                    "type": "confirmation.request",
+                    "text": out.text,
+                    "ttl_s": settings.confirmation_ttl_s,
+                })
+            await _send_json({"type": "agent.text", "turn_id": turn_id, "text": out.text})
+
+            task = asyncio.create_task(
+                _stream_tts(turn_id, out.text, sess.language, t_start, stt_ms, llm_ms)
+            )
+            if turn_mgr.active_playback is not None:
+                turn_mgr.active_playback.task = task
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         except asyncio.CancelledError:
-            pass
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep WebSocket alive on turn errors
+            with suppress(Exception):
+                await db.rollback()
+            await _send_json({"type": "error", "code": "TURN_ERROR", "message": f"Turn error: {exc}"})
+            await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
 
     try:
         while True:
@@ -238,7 +254,7 @@ async def voice_websocket(
                             })
                             await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
                         else:
-                            _cancel_active_turn()
+                            await _cancel_active_turn()
                             active_turn_task = asyncio.create_task(
                                 _process_user_text(res.text, res.language, res.confidence, stt_ms, t0)
                             )
@@ -253,8 +269,9 @@ async def voice_websocket(
                 if ev_type == "session.start":
                     lang_pref = data.get("lang_pref", "auto")
                     if lang_pref in ("en", "hi", "hinglish", "te", "ta", "auto"):
-                        sess.language = lang_pref
-                        await db.commit()
+                        async with db_lock:
+                            sess.language = lang_pref
+                            await db.commit()
                     await _send_json({
                         "type": "session.ready",
                         "session_id": str(session_id),
@@ -270,33 +287,35 @@ async def voice_websocket(
                             "lang": sess.language,
                             "confidence": 1.0,
                         })
-                        _cancel_active_turn()
+                        await _cancel_active_turn()
                         active_turn_task = asyncio.create_task(
                             _process_user_text(text, sess.language, 1.0, 0.0, t0)
                         )
                 elif ev_type == "barge_in":
                     b_turn = int(data.get("turn_id", 0))
                     played_ms = int(data.get("played_ms", 0))
-                    _cancel_active_turn()
-                    await turn_mgr.handle_barge_in(db, turn_id=b_turn, played_ms=played_ms)
-                    await db.commit()
+                    await _cancel_active_turn()
+                    async with db_lock:
+                        await turn_mgr.handle_barge_in(db, turn_id=b_turn, played_ms=played_ms)
+                        await db.commit()
                     vad.reset()
                     audio_buf.clear()
                     pre_roll.clear()
                     speech_active = False
                 elif ev_type == "session.end":
-                    _cancel_active_turn()
-                    sess.ended_at = datetime.now(UTC)
-                    sess.outcome = sess.workflow_state
-                    await AuditWriter(db).write(
-                        session_id=session_id,
-                        event_type=AuditEventType.CALL_ENDED,
-                        actor="caller",
-                        outcome=sess.workflow_state,
-                        correlation_id=str(uuid.uuid4()),
-                    )
-                    await db.commit()
+                    await _cancel_active_turn()
+                    async with db_lock:
+                        sess.ended_at = datetime.now(UTC)
+                        sess.outcome = sess.workflow_state
+                        await AuditWriter(db).write(
+                            session_id=session_id,
+                            event_type=AuditEventType.CALL_ENDED,
+                            actor="caller",
+                            outcome=sess.workflow_state,
+                            correlation_id=str(uuid.uuid4()),
+                        )
+                        await db.commit()
                     await _send_json({"type": "session.ended"})
                     break
     except WebSocketDisconnect:
-        _cancel_active_turn()
+        await _cancel_active_turn()

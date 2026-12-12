@@ -74,6 +74,7 @@ export function App() {
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const voiceStateRef = useRef<VoiceUiState>("idle");
   const bargeInFramesRef = useRef<number>(0);
+  const userEndedRef = useRef<boolean>(false);
   const currentTurnIdRef = useRef<number>(0);
   const playStartMsRef = useRef<number>(0);
   const nextPlayTimeRef = useRef<number>(0);
@@ -188,6 +189,7 @@ export function App() {
   }
 
   async function startCall() {
+    userEndedRef.current = false;
     setMicError(null);
     setCallEnded(false);
     // Warm up playback AudioContext on user gesture so browser autoplay never blocks TTS
@@ -291,10 +293,15 @@ export function App() {
       stopPlayback();
       stopMic();
       setVoiceState("idle");
+      if (!userEndedRef.current) {
+        setMicError("Call connection lost unexpectedly. Click Start call to reconnect.");
+        addLine("system", "Connection lost. Click Start call to start a new session.");
+      }
     };
   }
 
   function endCall() {
+    userEndedRef.current = true;
     clearCheckingTimer();
     stopPlayback();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
