@@ -76,15 +76,29 @@ class Orchestrator:
         correlation_id: str | None = None,
     ) -> TurnOutput:
         corr_id = correlation_id or str(uuid.uuid4())
-        if language and language in ("en", "hi", "hinglish", "te", "ta") and session.language != language:
-            session.language = language
+        low_input = user_text.lower()
+        requested_lang: str | None = None
+        if any(p in low_input for p in ("hindi mein", "in hindi", "speak hindi", "हिंदी में")):
+            requested_lang = "hi"
+        elif any(p in low_input for p in ("hinglish mein", "in hinglish")):
+            requested_lang = "hinglish"
+        elif any(p in low_input for p in ("in english", "speak english", "english please")):
+            requested_lang = "en"
+        elif "telugu" in low_input:
+            requested_lang = "te"
+        elif "tamil" in low_input:
+            requested_lang = "ta"
+
+        effective_lang = requested_lang or language
+        if effective_lang and effective_lang in ("en", "hi", "hinglish", "te", "ta") and session.language != effective_lang:
+            session.language = effective_lang
             await self.audit.write(
                 session_id=session.session_id,
                 event_type=AuditEventType.LANGUAGE_SET,
                 actor="orchestrator",
                 outcome="SUCCESS",
                 correlation_id=corr_id,
-                detail={"language": language},
+                detail={"language": effective_lang},
             )
 
         lang = session.language or "en"
@@ -216,8 +230,47 @@ class Orchestrator:
                         focus=ctx.focus,
                         language=lang,
                     )
-                    if llm_resp.intent:
+                    if llm_resp.intent and (_step == 0 or llm_resp.tool_calls):
                         intent = llm_resp.intent
+                    low_q = redacted_user.lower()
+                    if (
+                        ctx.focus.get("last_intent") in ("FD_DETAILS", "LOAN_EMI")
+                        and intent == "GENERAL_INFO"
+                        and (
+                            any(
+                                tok in low_q.split()
+                                for tok in ("it", "its", "that", "iska", "uska", "maturity", "interest", "emi")
+                            )
+                            or "interest rate" in low_q
+                        )
+                    ):
+                        intent = str(ctx.focus["last_intent"])
+                    if intent in ("GENERAL_INFO", "BALANCE"):
+                        if any(k in low_q for k in ("transaction", "transactions", "लेन-देन", "len-den")):
+                            intent = "TRANSACTIONS"
+                        elif any(
+                            k in low_q for k in ("ecom", "online", "pos", "atm", "ऑनलाइन", "ईकॉम", "एटीएम", "पीओएस")
+                        ) and any(
+                            k in low_q for k in ("band", "off", "disable", "enable", "turn", "बंद", "चालू")
+                        ):
+                            intent = "CHANNEL_CONTROL"
+                        elif ("block" in low_q or "ब्लॉक" in low_q) and ("card" in low_q or "कार्ड" in low_q):
+                            intent = "BLOCK_DEBIT_CARD"
+                        elif intent == "GENERAL_INFO" and any(
+                            k in low_q
+                            for k in (
+                                "which account",
+                                "which credit card",
+                                "kaunsa",
+                                "कौन सा",
+                                "recommend",
+                                "suggest",
+                                "wala account",
+                                "wala credit card",
+                                "चाहिए",
+                            )
+                        ):
+                            intent = "PRODUCT_RECOMMENDATION"
 
                     if not llm_resp.tool_calls:
                         reply_text = llm_resp.text

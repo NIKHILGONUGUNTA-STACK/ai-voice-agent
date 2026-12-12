@@ -172,44 +172,49 @@ class GeminiLLMProvider(LLMProvider):
 
         last_exc: Exception | None = None
         for model_name in [self.model, *self.fallback_models]:
-            try:
-                resp = await asyncio.wait_for(
-                    self._client.aio.models.generate_content(
-                        model=model_name,
-                        contents=contents,
-                        config=config,
-                    ),
-                    timeout=self.timeout_s,
-                )
-                fcs = getattr(resp, "function_calls", None) or []
-                if fcs:
-                    calls = [
-                        ToolCallRequest(
-                            name=fc.name,
-                            arguments=dict(fc.args or {}),
+            for attempt in range(2):
+                try:
+                    resp = await asyncio.wait_for(
+                        self._client.aio.models.generate_content(
+                            model=model_name,
+                            contents=contents,
+                            config=config,
+                        ),
+                        timeout=self.timeout_s,
+                    )
+                    fcs = getattr(resp, "function_calls", None) or []
+                    if fcs:
+                        calls = [
+                            ToolCallRequest(
+                                name=fc.name,
+                                arguments=dict(fc.args or {}),
+                            )
+                            for fc in fcs
+                        ]
+                        candidates = getattr(resp, "candidates", None) or []
+                        raw_content = candidates[0].content if candidates else None
+                        return LLMResponse(
+                            text="",
+                            tool_calls=calls,
+                            intent=_infer_intent_from_tools(calls),
+                            raw_content=raw_content,
                         )
-                        for fc in fcs
-                    ]
-                    candidates = getattr(resp, "candidates", None) or []
-                    raw_content = candidates[0].content if candidates else None
-                    return LLMResponse(
-                        text="",
-                        tool_calls=calls,
-                        intent=_infer_intent_from_tools(calls),
-                        raw_content=raw_content,
-                    )
-                text = (getattr(resp, "text", None) or "").strip()
-                if not text:
-                    text = _lang_reply(
-                        language,
-                        "Could you please repeat that?",
-                        "क्या आप कृपया इसे दोहरा सकते हैं?",
-                        "Kya aap kripya yeh dobara bol sakte hain?",
-                    )
-                return LLMResponse(text=text, intent="GENERAL_INFO")
-            except Exception as exc:  # noqa: BLE001 - fallback to next model in chain
-                last_exc = exc
-                continue
+                    text = (getattr(resp, "text", None) or "").strip()
+                    if not text:
+                        text = _lang_reply(
+                            language,
+                            "Could you please repeat that?",
+                            "क्या आप कृपया इसे दोहरा सकते हैं?",
+                            "Kya aap kripya yeh dobara bol sakte hain?",
+                        )
+                    return LLMResponse(text=text, intent="GENERAL_INFO")
+                except Exception as exc:  # noqa: BLE001 - retry on 429 then fallback
+                    last_exc = exc
+                    msg = str(exc).upper()
+                    if attempt == 0 and ("429" in msg or "RESOURCE_EXHAUSTED" in msg):
+                        await asyncio.sleep(2.0)
+                        continue
+                    break
 
         raise RuntimeError(f"All Gemini models failed: {last_exc}")
 

@@ -53,6 +53,7 @@ class KBRetriever:
         q_vec = (await self.embedder.embed([query]))[0]
         scored: list[RetrievedPassage] = []
 
+        q_words = set(re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", query.lower()))
         if self._is_postgres():
             dist_expr = KBChunk.embedding.cosine_distance(q_vec).label("distance")
             stmt = (
@@ -62,12 +63,15 @@ class KBRetriever:
             )
             if product_type:
                 stmt = stmt.where(KBDocument.product_type.ilike(f"%{product_type}%"))
-            stmt = stmt.order_by(dist_expr).limit(top_k)
+            stmt = stmt.order_by(dist_expr).limit(max(top_k * 3, 15))
 
             rows = (await self.db.execute(stmt)).all()
             for chunk, doc, distance in rows:
                 sim = 1.0 - float(distance)
                 if sim >= self.min_similarity:
+                    c_words = set(re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", f"{chunk.section} {chunk.content}".lower()))
+                    overlap = len(q_words & c_words) / max(1, len(q_words))
+                    score = sim + 0.10 * overlap
                     scored.append(
                         RetrievedPassage(
                             chunk_id=chunk.chunk_id,
@@ -76,11 +80,12 @@ class KBRetriever:
                             product_type=doc.product_type,
                             section=chunk.section,
                             content=chunk.content,
-                            score=round(sim, 4),
+                            score=round(score, 4),
                         )
                     )
+            scored.sort(key=lambda p: p.score, reverse=True)
+            scored = scored[:top_k]
         else:
-            q_words = set(re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", query.lower()))
             stmt = select(KBChunk, KBDocument).join(KBDocument, KBChunk.doc_id == KBDocument.doc_id)
             if product_type:
                 stmt = stmt.where(KBDocument.product_type.ilike(f"%{product_type}%"))
