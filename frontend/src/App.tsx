@@ -11,13 +11,13 @@ import {
   HealthStatus,
 } from "./api";
 import { AgentDesk } from "./components/AgentDesk";
+import { AgentPresencePanel } from "./components/AgentPresencePanel";
 import { AnalyticsTab } from "./components/AnalyticsTab";
 import { BackOfficePanel, ToolEventItem } from "./components/BackOfficePanel";
 import { ConfirmationCard } from "./components/ConfirmationCard";
 import { LevelMeter } from "./components/LevelMeter";
 import { SecureOtpModal } from "./components/SecureOtpModal";
 import { StatePill, VoiceUiState } from "./components/StatePill";
-import { WorkflowStepper } from "./components/WorkflowStepper";
 import { appConfig, buildWsUrl } from "./config";
 import { getUiCatalog } from "./i18n";
 
@@ -67,9 +67,12 @@ export function App() {
   const debugMode = new URLSearchParams(window.location.search).get("debug") === "1";
 
   const wsRef = useRef<WebSocket | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const micCtxRef = useRef<AudioContext | null>(null);
+  const playbackCtxRef = useRef<AudioContext | null>(null);
+  const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const voiceStateRef = useRef<VoiceUiState>("idle");
   const currentTurnIdRef = useRef<number>(0);
   const playStartMsRef = useRef<number>(0);
   const nextPlayTimeRef = useRef<number>(0);
@@ -77,6 +80,10 @@ export function App() {
   const checkingTimerRef = useRef<number | null>(null);
   const lineSeqRef = useRef<number>(1);
   const toolSeqRef = useRef<number>(1);
+
+  useEffect(() => {
+    voiceStateRef.current = voiceState;
+  }, [voiceState]);
 
   const t = getUiCatalog(detectedLang);
 
@@ -134,12 +141,32 @@ export function App() {
     setStillChecking(false);
   }
 
-  function playPcm16Chunk(buffer: ArrayBuffer) {
-    if (!audioCtxRef.current) {
-      audioCtxRef.current = new AudioContext({ sampleRate: ttsSampleRateRef.current });
+  function stopPlayback() {
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+      } catch {
+        // already stopped
+      }
     }
-    const ctx = audioCtxRef.current;
+    activeSourcesRef.current = [];
+    if (playbackCtxRef.current) {
+      nextPlayTimeRef.current = playbackCtxRef.current.currentTime;
+    } else {
+      nextPlayTimeRef.current = 0;
+    }
+  }
+
+  function playPcm16Chunk(buffer: ArrayBuffer) {
+    if (!playbackCtxRef.current || playbackCtxRef.current.state === "closed") {
+      playbackCtxRef.current = new AudioContext({ sampleRate: ttsSampleRateRef.current });
+    }
+    const ctx = playbackCtxRef.current;
+    if (ctx.state === "suspended") {
+      void ctx.resume();
+    }
     const int16 = new Int16Array(buffer);
+    if (int16.length === 0) return;
     const float32 = new Float32Array(int16.length);
     for (let i = 0; i < int16.length; i++) {
       float32[i] = int16[i] / 0x8000;
@@ -149,6 +176,10 @@ export function App() {
     const src = ctx.createBufferSource();
     src.buffer = audioBuf;
     src.connect(ctx.destination);
+    src.onended = () => {
+      activeSourcesRef.current = activeSourcesRef.current.filter((s) => s !== src);
+    };
+    activeSourcesRef.current.push(src);
     const now = ctx.currentTime;
     const startAt = Math.max(now, nextPlayTimeRef.current);
     src.start(startAt);
@@ -158,6 +189,13 @@ export function App() {
   async function startCall() {
     setMicError(null);
     setCallEnded(false);
+    // Warm up playback AudioContext on user gesture so browser autoplay never blocks TTS
+    if (!playbackCtxRef.current || playbackCtxRef.current.state === "closed") {
+      playbackCtxRef.current = new AudioContext({ sampleRate: ttsSampleRateRef.current });
+    }
+    if (playbackCtxRef.current.state === "suspended") {
+      await playbackCtxRef.current.resume().catch(() => {});
+    }
     const res = await createSession("auto");
     if (!res.data) return;
     const { session_id, ws_url } = res.data;
@@ -179,6 +217,7 @@ export function App() {
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "session.start", lang_pref: "auto" }));
       setVoiceState("listening");
+      void startMic();
     };
 
     ws.onmessage = (ev) => {
@@ -238,11 +277,16 @@ export function App() {
         setVoiceState("transferring");
         addLine("system", `Transferring to ${msg.department} (Ref: ${msg.ref})`);
         refreshHandoffs();
+      } else if (msg.type === "error") {
+        clearCheckingTimer();
+        setMicError(msg.message || "Voice service error. You can type below.");
+        setVoiceState("listening");
       }
     };
 
     ws.onclose = () => {
       clearCheckingTimer();
+      stopPlayback();
       stopMic();
       setVoiceState("idle");
     };
@@ -250,6 +294,7 @@ export function App() {
 
   function endCall() {
     clearCheckingTimer();
+    stopPlayback();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "session.end" }));
       wsRef.current.close();
@@ -261,19 +306,25 @@ export function App() {
     refreshAudit();
   }
 
-  async function toggleMic() {
-    if (micActive) {
-      stopMic();
-      return;
-    }
+  async function startMic() {
+    if (micActive) return;
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       setMicError(null);
       streamRef.current = stream;
       const ctx = new AudioContext();
-      audioCtxRef.current = ctx;
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      micCtxRef.current = ctx;
       await ctx.audioWorklet.addModule("/pcm-processor.js");
 
       const source = ctx.createMediaStreamSource(stream);
@@ -284,7 +335,8 @@ export function App() {
       worklet.port.onmessage = (e) => {
         const { pcm16, rms } = e.data as { pcm16: ArrayBuffer; rms: number };
         setMicRms(rms);
-        if (voiceState === "speaking" && rms >= appConfig.bargeInThreshold) {
+        if (voiceStateRef.current === "speaking" && rms >= appConfig.bargeInThreshold) {
+          stopPlayback();
           const playedMs = Math.round(performance.now() - playStartMsRef.current);
           wsRef.current?.send(
             JSON.stringify({
@@ -314,9 +366,21 @@ export function App() {
     }
   }
 
+  async function toggleMic() {
+    if (micActive) {
+      stopMic();
+      return;
+    }
+    await startMic();
+  }
+
   function stopMic() {
     streamRef.current?.getTracks().forEach((tr) => tr.stop());
     streamRef.current = null;
+    if (micCtxRef.current && micCtxRef.current.state !== "closed") {
+      void micCtxRef.current.close().catch(() => {});
+    }
+    micCtxRef.current = null;
     setMicActive(false);
     setMicRms(0);
   }
@@ -358,9 +422,17 @@ export function App() {
       </div>
 
       <nav className="nav-tabs" aria-label="Primary navigation">
+        <button
+          type="button"
+          className={activeTab === "console" ? "tab-btn active" : "tab-btn"}
+          onClick={() => setActiveTab("console")}
+        >
+          Customer: {t.tabs.call}
+        </button>
+        <span className="nav-divider" aria-hidden="true">|</span>
+        <span className="nav-group-label">Bank Operations:</span>
         {(
           [
-            ["console", t.tabs.call],
             ["backoffice", t.tabs.backOffice],
             ["desk", `${t.tabs.agentDesk} (${handoffs.length})`],
             ["analytics", t.tabs.analytics],
@@ -500,33 +572,18 @@ export function App() {
             </form>
           </section>
 
-          <aside className="panel stack">
-            <div className="panel-header">
-              <h2>{t.labels.systemStatus}</h2>
-              <span className="muted">
-                {authState === "AUTHENTICATED" ? t.labels.verified : t.labels.unverified}
-              </span>
-            </div>
-
-            <WorkflowStepper workflowState={workflowState} authState={authState} />
-
-            <div className="subpanel">
-              <h3>
-                {t.labels.toolCalls} ({toolEvents.length})
-              </h3>
-              {toolEvents.length === 0 ? (
-                <p className="muted">None</p>
-              ) : (
-                <ul className="plain-list">
-                  {toolEvents.slice(-5).map((te) => (
-                    <li key={te.id}>
-                      <code>{te.name}</code> <span className="class-chip">{te.toolClass}</span> —{" "}
-                      {te.status} <span className="muted tabular">({te.latencyMs}ms)</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+          <div className="stack">
+            <AgentPresencePanel
+              voiceState={voiceState}
+              stateLabel={t.states[voiceState]}
+              micActive={micActive}
+              micRms={micRms}
+              authState={authState}
+              detectedLang={detectedLang}
+              verifiedLabel={t.labels.verified}
+              unverifiedLabel={t.labels.unverified}
+              onQuickPrompt={(prompt) => sendText(prompt)}
+            />
 
             {simulatedSms && (
               <div className="sms-box">
@@ -540,7 +597,7 @@ export function App() {
             )}
 
             {debugMode && lastLatency && (
-              <div className="subpanel">
+              <div className="panel">
                 <h3>Latency Debug (?debug=1)</h3>
                 <div className="muted tabular">
                   STT: {lastLatency.stt_ms} ms | LLM: {lastLatency.llm_ms} ms | TTS 1st:{" "}
@@ -548,7 +605,7 @@ export function App() {
                 </div>
               </div>
             )}
-          </aside>
+          </div>
         </main>
       )}
 

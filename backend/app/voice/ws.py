@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
@@ -62,9 +63,18 @@ async def voice_websocket(
     turn_mgr = TurnManager(session_id=session_id, orchestrator=orchestrator)
     vad = build_vad_provider(settings)
     audio_buf = bytearray()
+    pre_roll: deque[bytes] = deque(maxlen=15)  # ~300 ms pre-speech buffer
+    speech_active = False
+    active_turn_task: asyncio.Task[None] | None = None
 
     async def _send_json(payload: dict) -> None:
         await websocket.send_text(json.dumps(payload))
+
+    def _cancel_active_turn() -> None:
+        nonlocal active_turn_task
+        if active_turn_task is not None and not active_turn_task.done():
+            active_turn_task.cancel()
+        active_turn_task = None
 
     async def _stream_tts(turn_id: int, text: str, lang: str, t_start: float, stt_ms: float, llm_ms: float) -> None:
         playback = ActivePlayback(turn_id=turn_id, full_text=text)
@@ -176,33 +186,60 @@ async def voice_websocket(
 
             if "bytes" in msg and msg["bytes"] is not None:
                 frame = msg["bytes"]
-                audio_buf.extend(frame)
                 ev = vad.process_frame(frame)
-                if ev.speech_ended and len(audio_buf) > 0:
-                    t0 = turn_mgr.start_timer()
-                    stt_t0 = turn_mgr.start_timer()
-                    try:
-                        res = await asyncio.wait_for(
-                            stt.transcribe(bytes(audio_buf), language_hint=sess.language),
-                            timeout=settings.stt_timeout_s,
-                        )
-                    finally:
-                        audio_buf.clear()
-                    stt_ms = turn_mgr.elapsed_ms(stt_t0)
-                    await _send_json({
-                        "type": "transcript.final",
-                        "text": res.text,
-                        "lang": res.language,
-                        "confidence": res.confidence,
-                    })
-                    if res.confidence < settings.asr_min_confidence:
+                if ev.in_speech:
+                    if not speech_active:
+                        speech_active = True
+                        for pr in pre_roll:
+                            audio_buf.extend(pr)
+                        pre_roll.clear()
+                    audio_buf.extend(frame)
+                elif ev.speech_ended:
+                    audio_buf.extend(frame)
+                    speech_active = False
+                    raw_audio = bytes(audio_buf)
+                    audio_buf.clear()
+                    if len(raw_audio) > 0:
+                        t0 = turn_mgr.start_timer()
+                        stt_t0 = turn_mgr.start_timer()
+                        try:
+                            res = await asyncio.wait_for(
+                                stt.transcribe(raw_audio, language_hint=sess.language),
+                                timeout=settings.stt_timeout_s,
+                            )
+                        except Exception as exc:  # noqa: BLE001 - report STT failure gracefully without dropping WS
+                            await _send_json({"type": "error", "code": "STT_ERROR", "message": str(exc)})
+                            await _send_json({
+                                "type": "agent.text",
+                                "turn_id": turn_mgr.next_turn_id(),
+                                "text": "I had trouble hearing that clearly. Please speak again or type below.",
+                            })
+                            await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
+                            continue
+                        stt_ms = turn_mgr.elapsed_ms(stt_t0)
+                        if not res.text.strip():
+                            await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
+                            continue
                         await _send_json({
-                            "type": "agent.text",
-                            "turn_id": turn_mgr.next_turn_id(),
-                            "text": "I did not catch that clearly. Could you please repeat?",
+                            "type": "transcript.final",
+                            "text": res.text,
+                            "lang": res.language,
+                            "confidence": res.confidence,
                         })
-                    else:
-                        await _process_user_text(res.text, res.language, res.confidence, stt_ms, t0)
+                        if res.confidence < settings.asr_min_confidence:
+                            await _send_json({
+                                "type": "agent.text",
+                                "turn_id": turn_mgr.next_turn_id(),
+                                "text": "I did not catch that clearly. Could you please repeat?",
+                            })
+                            await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
+                        else:
+                            _cancel_active_turn()
+                            active_turn_task = asyncio.create_task(
+                                _process_user_text(res.text, res.language, res.confidence, stt_ms, t0)
+                            )
+                else:
+                    pre_roll.append(frame)
                 continue
 
             if "text" in msg and msg["text"] is not None:
@@ -229,15 +266,22 @@ async def voice_websocket(
                             "lang": sess.language,
                             "confidence": 1.0,
                         })
-                        await _process_user_text(text, sess.language, 1.0, 0.0, t0)
+                        _cancel_active_turn()
+                        active_turn_task = asyncio.create_task(
+                            _process_user_text(text, sess.language, 1.0, 0.0, t0)
+                        )
                 elif ev_type == "barge_in":
                     b_turn = int(data.get("turn_id", 0))
                     played_ms = int(data.get("played_ms", 0))
+                    _cancel_active_turn()
                     await turn_mgr.handle_barge_in(db, turn_id=b_turn, played_ms=played_ms)
                     await db.commit()
                     vad.reset()
                     audio_buf.clear()
+                    pre_roll.clear()
+                    speech_active = False
                 elif ev_type == "session.end":
+                    _cancel_active_turn()
                     sess.ended_at = datetime.now(UTC)
                     sess.outcome = sess.workflow_state
                     await AuditWriter(db).write(
@@ -251,4 +295,4 @@ async def voice_websocket(
                     await _send_json({"type": "session.ended"})
                     break
     except WebSocketDisconnect:
-        pass
+        _cancel_active_turn()
