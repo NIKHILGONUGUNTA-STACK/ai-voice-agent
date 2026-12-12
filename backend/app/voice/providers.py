@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import re
 import struct
 import wave
 from abc import ABC, abstractmethod
@@ -124,18 +125,40 @@ class EdgeTTSProvider(TTSProvider):
         self.sample_rate = sample_rate
         self.chunk_bytes = (sample_rate * frame_ms // 1000) * 2
 
-    def _pick_voice(self, language: str) -> str:
+    def _pick_voice(self, language: str, text: str = "") -> str:
+        if re.search(r"[\u0C00-\u0C7F]", text):
+            return self.voice_map.get("te", self.default_voice)
+        if re.search(r"[\u0B80-\u0BFF]", text):
+            return self.voice_map.get("ta", self.default_voice)
+        if re.search(r"[\u0900-\u097F]", text):
+            return self.voice_map.get("hi", self.default_voice)
         return self.voice_map.get(language.lower(), self.default_voice)
 
+    @staticmethod
+    def _clean_tts_text(text: str) -> str:
+        clean = re.sub(r"[*_`#~]+", " ", text)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        if not re.search(r"[A-Za-z0-9\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F]", clean):
+            return ""
+        return clean
+
     async def synthesize_stream(self, text: str, *, language: str = "en") -> AsyncIterator[bytes]:
-        if not text.strip():
+        clean = self._clean_tts_text(text)
+        if not clean:
             return
-        voice = self._pick_voice(language)
-        comm = edge_tts.Communicate(text, voice)
+        voice = self._pick_voice(language, clean)
         mp3_buf = bytearray()
-        async for chunk in comm.stream():
-            if chunk.get("type") == "audio":
-                mp3_buf.extend(chunk["data"])
+        for candidate_voice in (voice, self.default_voice) if voice != self.default_voice else (voice,):
+            mp3_buf.clear()
+            try:
+                comm = edge_tts.Communicate(clean, candidate_voice)
+                async for chunk in comm.stream():
+                    if chunk.get("type") == "audio":
+                        mp3_buf.extend(chunk["data"])
+                if mp3_buf:
+                    break
+            except edge_tts.exceptions.NoAudioReceived:
+                continue
 
         if not mp3_buf:
             return
