@@ -73,6 +73,7 @@ export function App() {
   const streamRef = useRef<MediaStream | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const voiceStateRef = useRef<VoiceUiState>("idle");
+  const bargeInFramesRef = useRef<number>(0);
   const currentTurnIdRef = useRef<number>(0);
   const playStartMsRef = useRef<number>(0);
   const nextPlayTimeRef = useRef<number>(0);
@@ -244,6 +245,7 @@ export function App() {
       } else if (msg.type === "tts.start") {
         ttsSampleRateRef.current = msg.sample_rate || appConfig.audioSampleRate;
         playStartMsRef.current = performance.now();
+        bargeInFramesRef.current = 0;
         nextPlayTimeRef.current = 0;
         setVoiceState("speaking");
       } else if (msg.type === "tts.end") {
@@ -335,9 +337,16 @@ export function App() {
       worklet.port.onmessage = (e) => {
         const { pcm16, rms } = e.data as { pcm16: ArrayBuffer; rms: number };
         setMicRms(rms);
-        if (voiceStateRef.current === "speaking" && rms >= appConfig.bargeInThreshold) {
+        const sinceTtsStart = performance.now() - playStartMsRef.current;
+        if (voiceStateRef.current === "speaking" && sinceTtsStart > 400 && rms >= appConfig.bargeInThreshold) {
+          bargeInFramesRef.current += 1;
+        } else {
+          bargeInFramesRef.current = 0;
+        }
+        if (voiceStateRef.current === "speaking" && bargeInFramesRef.current >= 8) {
+          bargeInFramesRef.current = 0;
           stopPlayback();
-          const playedMs = Math.round(performance.now() - playStartMsRef.current);
+          const playedMs = Math.round(sinceTtsStart);
           wsRef.current?.send(
             JSON.stringify({
               type: "barge_in",

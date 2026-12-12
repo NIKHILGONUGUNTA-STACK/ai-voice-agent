@@ -148,6 +148,10 @@ async def voice_websocket(
                 "status": te["status"],
                 "latency_ms": te.get("latency_ms", 0),
             })
+        if sess.auth_state != "AUTHENTICATED" and any(
+            te.get("status") == "auth_required" for te in out.tool_events
+        ):
+            await _send_json({"type": "secure_input.request", "kind": "otp"})
         if out.handoff:
             await _send_json({
                 "type": "handoff.created",

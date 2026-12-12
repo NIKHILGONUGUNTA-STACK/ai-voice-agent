@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -106,6 +107,24 @@ class Orchestrator:
 
         redacted_user = redact_digits(user_text)
         digits_were_redacted = redacted_user != user_text
+        if digits_were_redacted:
+            # Allow 4-digit last-4 identifiers when caller is authenticated or answering a last-4 prompt
+            # (never allow 5+ digit runs or explicit PIN/OTP/CVV/password mentions).
+            low_u = user_text.lower()
+            has_secret_word = any(k in low_u for k in ("pin", "otp", "cvv", "password", "passcode"))
+            has_5plus_digits = bool(re.search(r"\d(?:[ -]?\d){4,}", user_text))
+            prev_assistant = next(
+                (m["content"].lower() for m in reversed(ctx.history) if m["role"] == "assistant"),
+                "",
+            )
+            asked_last4 = any(
+                k in prev_assistant for k in ("last 4", "last four", "ending", "अंतिम चार", "aakhri")
+            )
+            if not has_secret_word and not has_5plus_digits and (
+                session.auth_state == "AUTHENTICATED" or asked_last4
+            ):
+                redacted_user = user_text
+                digits_were_redacted = False
 
         await self.audit.write(
             session_id=session.session_id,
