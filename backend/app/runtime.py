@@ -10,6 +10,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 import redis as redis_lib
@@ -163,15 +164,30 @@ def verify_ws_token(session_id: uuid.UUID, token: str, secret: str) -> bool:
     return hmac.compare_digest(mac, expected)
 
 
+@lru_cache(maxsize=4)
+def _cached_gemini_llm(api_key: str, model: str, fallback_models: str, timeout_s: float) -> GeminiLLMProvider:
+    fallbacks = [m.strip() for m in fallback_models.split(",") if m.strip()]
+    return GeminiLLMProvider(
+        api_key=api_key,
+        model=model,
+        fallback_models=fallbacks,
+        timeout_s=timeout_s,
+    )
+
+
+@lru_cache(maxsize=4)
+def _cached_gemini_embedder(api_key: str, model: str, dim: int) -> GeminiEmbeddingProvider:
+    return GeminiEmbeddingProvider(api_key=api_key, model=model, dim=dim)
+
+
 def build_llm_provider(settings: Settings) -> LLMProvider:
     provider = settings.llm_provider.lower().strip()
     if provider == "gemini":
-        fallbacks = [m.strip() for m in settings.llm_fallback_models.split(",") if m.strip()]
-        return GeminiLLMProvider(
-            api_key=settings.llm_api_key,
-            model=settings.llm_model,
-            fallback_models=fallbacks,
-            timeout_s=settings.llm_timeout_s,
+        return _cached_gemini_llm(
+            settings.llm_api_key,
+            settings.llm_model,
+            settings.llm_fallback_models,
+            settings.llm_timeout_s,
         )
     if provider == "fake":
         return FakeLLMProvider()
@@ -181,10 +197,10 @@ def build_llm_provider(settings: Settings) -> LLMProvider:
 def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
     provider = settings.embedding_provider.lower().strip()
     if provider == "gemini":
-        return GeminiEmbeddingProvider(
-            api_key=settings.embedding_api_key or settings.llm_api_key,
-            model=settings.embedding_model,
-            dim=settings.embedding_dim,
+        return _cached_gemini_embedder(
+            settings.embedding_api_key or settings.llm_api_key,
+            settings.embedding_model,
+            settings.embedding_dim,
         )
     if provider == "fake":
         return FakeEmbeddingProvider(dim=settings.embedding_dim)

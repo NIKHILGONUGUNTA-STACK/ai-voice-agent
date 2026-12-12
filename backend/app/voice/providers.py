@@ -76,7 +76,8 @@ class GeminiSTTProvider(STTProvider):
         prompt = (
             "Transcribe this banking customer audio verbatim. "
             f"Language hint: {language_hint}. "
-            'Return JSON only: {"text": "...", "language": "en|hi|hinglish", "confidence": 0.0-1.0}.'
+            "Supported languages: en (English), hi (Hindi), hinglish (Hindi+English), te (Telugu), ta (Tamil). "
+            'Return JSON only: {"text": "...", "language": "en|hi|hinglish|te|ta", "confidence": 0.0-1.0}.'
         )
         resp = await self._client.aio.models.generate_content(
             model=self.model,
@@ -86,12 +87,11 @@ class GeminiSTTProvider(STTProvider):
             ],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                temperature=0.0,
             ),
         )
         payload = json.loads((resp.text or "{}").strip())
         lang = str(payload.get("language", "en")).lower()
-        if lang not in ("en", "hi", "hinglish"):
+        if lang not in ("en", "hi", "hinglish", "te", "ta"):
             lang = "en"
         return STTResult(
             text=str(payload.get("text", "")).strip(),
@@ -101,23 +101,31 @@ class GeminiSTTProvider(STTProvider):
 
 
 class EdgeTTSProvider(TTSProvider):
-    """Neural TTS via edge-tts, decoded to 16 kHz mono PCM16 frames."""
+    """Neural TTS via edge-tts with Indian multilingual voices, decoded to 16 kHz PCM16."""
 
     def __init__(
         self,
         *,
         voice_en: str = "en-IN-NeerjaNeural",
         voice_hi: str = "hi-IN-SwaraNeural",
+        voice_te: str = "te-IN-ShrutiNeural",
+        voice_ta: str = "ta-IN-PallaviNeural",
         sample_rate: int = 16000,
         frame_ms: int = 20,
     ) -> None:
-        self.voice_en = voice_en
-        self.voice_hi = voice_hi
+        self.voice_map = {
+            "en": voice_en,
+            "hinglish": voice_en,
+            "hi": voice_hi,
+            "te": voice_te,
+            "ta": voice_ta,
+        }
+        self.default_voice = voice_en
         self.sample_rate = sample_rate
         self.chunk_bytes = (sample_rate * frame_ms // 1000) * 2
 
     def _pick_voice(self, language: str) -> str:
-        return self.voice_hi if language.lower() == "hi" else self.voice_en
+        return self.voice_map.get(language.lower(), self.default_voice)
 
     async def synthesize_stream(self, text: str, *, language: str = "en") -> AsyncIterator[bytes]:
         if not text.strip():
@@ -259,6 +267,8 @@ def build_tts_provider(settings: Settings) -> TTSProvider:
         return EdgeTTSProvider(
             voice_en=settings.tts_voice,
             voice_hi=settings.tts_voice_hi,
+            voice_te=settings.tts_voice_te,
+            voice_ta=settings.tts_voice_ta,
             sample_rate=settings.audio_sample_rate,
             frame_ms=settings.audio_frame_ms,
         )

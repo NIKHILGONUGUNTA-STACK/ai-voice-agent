@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 
@@ -77,26 +78,41 @@ async def voice_websocket(
         first_chunk = True
         first_audio_ms = 0.0
         try:
-            async for chunk in tts.synthesize_stream(text, language=lang):
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", text.strip()) if s.strip()]
+            if not sentences:
+                sentences = [text]
+            for sentence in sentences:
                 if playback.cancelled:
                     break
-                if first_chunk:
-                    first_audio_ms = turn_mgr.elapsed_ms(tts_start)
-                    first_chunk = False
-                await websocket.send_bytes(chunk)
-                await asyncio.sleep(0)
+                async for chunk in tts.synthesize_stream(sentence, language=lang):
+                    if playback.cancelled:
+                        break
+                    if first_chunk:
+                        first_audio_ms = turn_mgr.elapsed_ms(tts_start)
+                        first_chunk = False
+                    await websocket.send_bytes(chunk)
+                    await asyncio.sleep(0)
         except asyncio.CancelledError:
             playback.cancelled = True
             raise
         finally:
+            total_ttfa = turn_mgr.elapsed_ms(t_start)
             await _send_json({"type": "tts.end", "turn_id": turn_id})
+            await _send_json({
+                "type": "latency.update",
+                "turn_id": turn_id,
+                "stt_ms": stt_ms,
+                "llm_ms": llm_ms,
+                "tts_first_audio_ms": first_audio_ms,
+                "total_ttfa_ms": total_ttfa,
+            })
             turn_mgr.latencies.append(
                 TurnLatency(
                     turn_id=turn_id,
                     stt_ms=stt_ms,
                     llm_ms=llm_ms,
                     tts_first_audio_ms=first_audio_ms,
-                    total_ttfa_ms=turn_mgr.elapsed_ms(t_start),
+                    total_ttfa_ms=total_ttfa,
                 )
             )
 
@@ -115,7 +131,13 @@ async def voice_websocket(
         await db.commit()
 
         for te in out.tool_events:
-            await _send_json({"type": "tool.event", "name": te["name"], "status": te["status"]})
+            await _send_json({
+                "type": "tool.event",
+                "name": te["name"],
+                "tool_class": te.get("class", "read"),
+                "status": te["status"],
+                "latency_ms": te.get("latency_ms", 0),
+            })
         if out.handoff:
             await _send_json({
                 "type": "handoff.created",
@@ -188,8 +210,8 @@ async def voice_websocket(
                 ev_type = data.get("type")
 
                 if ev_type == "session.start":
-                    lang_pref = data.get("lang_pref", "en")
-                    if lang_pref in ("en", "hi", "hinglish"):
+                    lang_pref = data.get("lang_pref", "auto")
+                    if lang_pref in ("en", "hi", "hinglish", "te", "ta", "auto"):
                         sess.language = lang_pref
                         await db.commit()
                     await _send_json({

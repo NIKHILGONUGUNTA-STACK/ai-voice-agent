@@ -30,11 +30,20 @@ interface TranscriptLine {
   interrupted?: boolean;
 }
 
+interface LatencyInfo {
+  turn_id: number;
+  stt_ms: number;
+  llm_ms: number;
+  tts_first_audio_ms: number;
+  total_ttfa_ms: number;
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("console");
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [language, setLanguage] = useState<"en" | "hi" | "hinglish">("hinglish");
+  const [detectedLang, setDetectedLang] = useState<string>("auto");
   const [voiceState, setVoiceState] = useState<VoiceUiState>("idle");
+  const [callEnded, setCallEnded] = useState(false);
   const [workflowState, setWorkflowState] = useState("IDLE");
   const [authState, setAuthState] = useState("UNAUTHENTICATED");
   const [micActive, setMicActive] = useState(false);
@@ -52,10 +61,15 @@ export function App() {
   const [otpOpen, setOtpOpen] = useState(false);
   const [simulatedSms, setSimulatedSms] = useState<{ maskedMobile: string; otp: string } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{ text: string; ttl: number } | null>(null);
+  const [lastLatency, setLastLatency] = useState<LatencyInfo | null>(null);
+  const [autoScroll, setAutoScroll] = useState(true);
+
+  const debugMode = new URLSearchParams(window.location.search).get("debug") === "1";
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const currentTurnIdRef = useRef<number>(0);
   const playStartMsRef = useRef<number>(0);
   const nextPlayTimeRef = useRef<number>(0);
@@ -64,11 +78,17 @@ export function App() {
   const lineSeqRef = useRef<number>(1);
   const toolSeqRef = useRef<number>(1);
 
-  const t = getUiCatalog(language);
+  const t = getUiCatalog(detectedLang);
 
   function addLine(role: TranscriptLine["role"], text: string) {
     setTranscript((prev) => [...prev, { id: lineSeqRef.current++, role, text }]);
   }
+
+  useEffect(() => {
+    if (autoScroll) {
+      transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [transcript, autoScroll]);
 
   async function refreshAudit(sid = sessionId) {
     if (!sid) return;
@@ -137,10 +157,12 @@ export function App() {
 
   async function startCall() {
     setMicError(null);
-    const res = await createSession(language);
+    setCallEnded(false);
+    const res = await createSession("auto");
     if (!res.data) return;
     const { session_id, ws_url } = res.data;
     setSessionId(session_id);
+    setDetectedLang("auto");
     setTranscript([]);
     setToolEvents([]);
     setAuditEvents([]);
@@ -148,13 +170,14 @@ export function App() {
     setAuthState("UNAUTHENTICATED");
     setSimulatedSms(null);
     setPendingConfirm(null);
+    setLastLatency(null);
 
     const ws = new WebSocket(buildWsUrl(ws_url));
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "session.start", lang_pref: language }));
+      ws.send(JSON.stringify({ type: "session.start", lang_pref: "auto" }));
       setVoiceState("listening");
     };
 
@@ -167,6 +190,7 @@ export function App() {
       if (msg.type === "session.ready") {
         addLine("system", msg.disclosure);
       } else if (msg.type === "transcript.final") {
+        if (msg.lang) setDetectedLang(msg.lang);
         addLine("caller", msg.text);
         setVoiceState("thinking");
         clearCheckingTimer();
@@ -188,6 +212,8 @@ export function App() {
           prev === "awaiting_confirmation" ? "awaiting_confirmation" : "listening"
         );
         refreshAudit(session_id);
+      } else if (msg.type === "latency.update") {
+        setLastLatency(msg as LatencyInfo);
       } else if (msg.type === "state.update") {
         setWorkflowState(msg.workflow_state);
         setAuthState(msg.auth_state);
@@ -200,7 +226,9 @@ export function App() {
           {
             id: toolSeqRef.current++,
             name: msg.name,
+            toolClass: msg.tool_class || "read",
             status: msg.status,
+            latencyMs: msg.latency_ms || 0,
             ts: new Date().toLocaleTimeString(),
           },
         ]);
@@ -229,6 +257,7 @@ export function App() {
     stopMic();
     setVoiceState("idle");
     setPendingConfirm(null);
+    setCallEnded(true);
     refreshAudit();
   }
 
@@ -320,7 +349,7 @@ export function App() {
               </span>
             );
           })}
-          <span className="state-pill">{language.toUpperCase()}</span>
+          <span className="state-pill">LANG: {detectedLang.toUpperCase()}</span>
         </div>
       </header>
 
@@ -364,17 +393,9 @@ export function App() {
             <StatePill state={voiceState} label={t.states[voiceState]} />
             <LevelMeter rms={micRms} active={micActive} />
 
-            <label htmlFor="lang-select">{t.controls.language}</label>
-            <select
-              id="lang-select"
-              value={language}
-              onChange={(e) => setLanguage(e.target.value as "en" | "hi" | "hinglish")}
-              disabled={voiceState !== "idle"}
-            >
-              <option value="en">English</option>
-              <option value="hi">Hindi</option>
-              <option value="hinglish">Hinglish</option>
-            </select>
+            <p className="muted">
+              Multilingual auto-detect: speak or type in English, Hindi, Hinglish, Telugu, or Tamil.
+            </p>
 
             {voiceState === "idle" ? (
               <button type="button" className="btn-primary" onClick={startCall}>
@@ -400,10 +421,32 @@ export function App() {
           <section className="panel">
             <div className="panel-header">
               <h2>{t.labels.liveTranscript}</h2>
-              {stillChecking && <span className="muted">{t.controls.stillChecking}</span>}
+              <div className="controls-row">
+                {stillChecking && <span className="muted">{t.controls.stillChecking}</span>}
+                {!autoScroll && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setAutoScroll(true);
+                      transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+                    }}
+                  >
+                    Jump to latest
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="transcript-box" aria-live="polite">
+            <div
+              className="transcript-box"
+              aria-live="polite"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+                setAutoScroll(nearBottom);
+              }}
+            >
               {transcript.length === 0 ? (
                 <p className="muted">{t.labels.emptyTranscript}</p>
               ) : (
@@ -416,6 +459,7 @@ export function App() {
                   </div>
                 ))
               )}
+              <div ref={transcriptEndRef} />
             </div>
 
             {pendingConfirm && (
@@ -433,6 +477,13 @@ export function App() {
                   setPendingConfirm(null);
                 }}
               />
+            )}
+
+            {callEnded && sessionId && (
+              <div className="sms-box" style={{ marginBottom: 12 }}>
+                <strong>Call Ended</strong>
+                <div>Outcome: <code>{workflowState}</code> | Audit Session: <code>{sessionId.slice(0, 8)}</code></div>
+              </div>
             )}
 
             <form className="text-fallback" onSubmit={handleTextSubmit}>
@@ -469,7 +520,8 @@ export function App() {
                 <ul className="plain-list">
                   {toolEvents.slice(-5).map((te) => (
                     <li key={te.id}>
-                      <code>{te.name}</code> — {te.status}
+                      <code>{te.name}</code> <span className="class-chip">{te.toolClass}</span> —{" "}
+                      {te.status} <span className="muted tabular">({te.latencyMs}ms)</span>
                     </li>
                   ))}
                 </ul>
@@ -483,6 +535,16 @@ export function App() {
                 </strong>
                 <div>
                   OTP: <code>{simulatedSms.otp}</code>
+                </div>
+              </div>
+            )}
+
+            {debugMode && lastLatency && (
+              <div className="subpanel">
+                <h3>Latency Debug (?debug=1)</h3>
+                <div className="muted tabular">
+                  STT: {lastLatency.stt_ms} ms | LLM: {lastLatency.llm_ms} ms | TTS 1st:{" "}
+                  {lastLatency.tts_first_audio_ms} ms | Total TTFA: {lastLatency.total_ttfa_ms} ms
                 </div>
               </div>
             )}

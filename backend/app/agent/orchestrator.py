@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,7 +20,7 @@ from app.db.models import Session as DbSession
 from app.db.models import Turn
 from app.policy.gateway import PolicyGateway
 from app.policy.masking import redact_digits
-from app.policy.registry import llm_declarations
+from app.policy.registry import TOOLS, llm_declarations
 
 
 @dataclass
@@ -75,7 +76,7 @@ class Orchestrator:
         correlation_id: str | None = None,
     ) -> TurnOutput:
         corr_id = correlation_id or str(uuid.uuid4())
-        if language and language in ("en", "hi", "hinglish") and session.language != language:
+        if language and language in ("en", "hi", "hinglish", "te", "ta") and session.language != language:
             session.language = language
             await self.audit.write(
                 session_id=session.session_id,
@@ -224,10 +225,18 @@ class Orchestrator:
 
                     awaiting_confirm = False
                     for tc in llm_resp.tool_calls:
+                        t_tool = time.perf_counter()
                         gw_res = await self.gateway.call(
                             session, tc.name, tc.arguments, correlation_id=corr_id
                         )
-                        tool_events.append({"name": tc.name, "status": gw_res.status})
+                        tool_lat = round((time.perf_counter() - t_tool) * 1000.0, 1)
+                        spec = TOOLS.get(tc.name)
+                        tool_events.append({
+                            "name": tc.name,
+                            "class": str(spec.tool_class) if spec else "unknown",
+                            "status": gw_res.status,
+                            "latency_ms": tool_lat,
+                        })
 
                         if gw_res.status == "awaiting_confirmation" and gw_res.confirmation_token:
                             ctx.pending = PendingConfirmation(

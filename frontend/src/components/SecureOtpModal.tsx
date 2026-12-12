@@ -24,7 +24,8 @@ export function SecureOtpModal({
 
   if (!open) return null;
 
-  async function handleStartAuth() {
+  async function handleStartAuth(e?: React.FormEvent) {
+    e?.preventDefault();
     if (!mobile.trim()) return;
     setBusy(true);
     setStatusMsg("");
@@ -35,7 +36,9 @@ export function SecureOtpModal({
       } else if (res.data) {
         onOtpIssued(res.data.masked_mobile, res.data.simulated_sms_otp);
         setStep("otp");
-        setStatusMsg(`OTP sent to ${res.data.masked_mobile}. Check Simulated SMS panel.`);
+        setStatusMsg(
+          `OTP issued for ${res.data.masked_mobile} (view in Simulated SMS box).`
+        );
       }
     } finally {
       setBusy(false);
@@ -72,41 +75,47 @@ export function SecureOtpModal({
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Secure Verification">
       <div className="modal-card">
         <div className="modal-header">
-          <h3>Secure Verification (REST Only)</h3>
-          <button type="button" className="btn-secondary" onClick={onClose}>
+          <h3>Secure Verification</h3>
+          <button
+            type="button"
+            className="btn-secondary"
+            aria-label="Close verification"
+            onClick={onClose}
+          >
             Close
           </button>
         </div>
 
         <p className="muted">
-          OTP digits post directly to the REST API and never pass through voice, STT, or the LLM.
+          Your code is posted directly to the REST API and is never shared with voice, STT, or the AI assistant.
         </p>
 
         {step === "mobile" ? (
-          <div className="stack">
+          <form className="stack" onSubmit={handleStartAuth}>
             <label htmlFor="mobile-input">Registered Mobile Number</label>
             <input
               id="mobile-input"
               type="tel"
+              autoFocus
               value={mobile}
               onChange={(e) => setMobile(e.target.value)}
-              placeholder="Enter 10-digit mobile"
+              placeholder="e.g. 9820112233"
             />
-            <button type="button" className="btn-primary" disabled={busy} onClick={handleStartAuth}>
-              {busy ? "Sending..." : "Send Verification OTP"}
+            <button type="submit" className="btn-primary" disabled={busy || !mobile.trim()}>
+              {busy ? "Sending..." : "Send OTP"}
             </button>
-          </div>
+          </form>
         ) : (
           <div className="stack">
-            <div className="otp-display" aria-live="polite">
-              {otp.replace(/./g, "*") || "Enter 6-digit OTP"}
+            <div className="otp-display tabular" aria-live="polite">
+              {otp ? otp.replace(/./g, "•") : "Enter 6-digit OTP"}
             </div>
             <div className="keypad-grid">
               {["1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0", "Back"].map((key) => (
                 <button
                   key={key}
                   type="button"
-                  className="btn-secondary"
+                  className="btn-secondary tabular"
                   onClick={() => {
                     if (key === "Clear") setOtp("");
                     else if (key === "Back") setOtp((p) => p.slice(0, -1));

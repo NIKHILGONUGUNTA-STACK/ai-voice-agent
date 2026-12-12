@@ -35,7 +35,7 @@ def envelope(data: Any = None, error: dict[str, str] | None = None, correlation_
 
 
 class CreateSessionRequest(BaseModel):
-    language: str = "en"
+    language: str = "auto"
 
 
 class AuthStartRequest(BaseModel):
@@ -58,13 +58,13 @@ async def create_session(
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     corr_id = x_correlation_id or str(uuid.uuid4())
-    lang = (body.language if body else "en").lower()
-    if lang not in ("en", "hi", "hinglish", "auto"):
-        lang = "en"
+    lang = (body.language if body else "auto").lower()
+    if lang not in ("en", "hi", "hinglish", "te", "ta", "auto"):
+        lang = "auto"
 
     sess = DbSession(
         session_id=uuid.uuid4(),
-        language="en" if lang == "auto" else lang,
+        language=lang,
         auth_state="UNAUTHENTICATED",
         workflow_state="IDLE",
     )

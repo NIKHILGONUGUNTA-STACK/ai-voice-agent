@@ -9,9 +9,14 @@ def build_system_prompt(
     language: str, *, disclosure_spoken: bool = False, version: str | None = None
 ) -> tuple[str, str]:
     """Return (prompt_version, rendered_system_prompt)."""
-    lang_label = {"en": "English", "hi": "Hindi (Devanagari)", "hinglish": "Hinglish"}.get(
-        language, "English"
-    )
+    lang_label = {
+        "en": "English",
+        "hi": "Hindi (Devanagari)",
+        "hinglish": "Hinglish",
+        "te": "Telugu",
+        "ta": "Tamil",
+        "auto": "the caller's detected language (English, Hindi, Hinglish, Telugu, or Tamil)",
+    }.get(language, "the caller's language")
     disclosure_note = (
         ""
         if disclosure_spoken

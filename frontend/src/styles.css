@@ -465,6 +465,15 @@ select {
   padding-left: 18px;
 }
 
+.class-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: 4px;
+  color: var(--text-secondary);
+}
+
 .muted {
   color: var(--text-muted);
   font-size: 13px;

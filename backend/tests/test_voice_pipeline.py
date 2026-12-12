@@ -280,8 +280,10 @@ async def test_ws_voice_pipeline_and_barge_in(tmp_path: Path):
                 # Send barge_in for that turn and verify DB marks interrupted=True
                 ws.send_text(json.dumps({"type": "barge_in", "turn_id": agent_ev["turn_id"], "played_ms": 200}))
                 ws.send_text(json.dumps({"type": "session.end"}))
-                ended = json.loads(ws.receive_text())
-                assert ended["type"] == "session.ended"
+                while True:
+                    ev = json.loads(ws.receive_text())
+                    if ev["type"] == "session.ended":
+                        break
 
         async with maker() as db:
             turns = list(
@@ -306,6 +308,12 @@ def test_silero_vad_and_production_rejects_fakes():
         build_stt_provider(prod_settings)
     with pytest.raises(ValueError, match="Unsupported TTS_PROVIDER"):
         build_tts_provider(prod_settings)
+
+    tts_multi = EdgeTTSProvider()
+    assert tts_multi._pick_voice("en") == "en-IN-NeerjaNeural"
+    assert tts_multi._pick_voice("hi") == "hi-IN-SwaraNeural"
+    assert tts_multi._pick_voice("te") == "te-IN-ShrutiNeural"
+    assert tts_multi._pick_voice("ta") == "ta-IN-PallaviNeural"
 
 
 async def test_live_edge_tts_and_gemini_stt_roundtrip_if_key_present():

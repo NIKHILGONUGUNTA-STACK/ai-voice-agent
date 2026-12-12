@@ -167,7 +167,7 @@ class GeminiLLMProvider(LLMProvider):
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             tools=gemini_tools or None,
-            temperature=0.2,
+            thinking_config=types.ThinkingConfig(thinking_budget=1024),
         )
 
         last_exc: Exception | None = None

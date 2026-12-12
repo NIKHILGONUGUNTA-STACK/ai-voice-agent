@@ -114,6 +114,9 @@ async def test_gemini_embedding_provider_and_factory():
     assert len(vecs) == 1
     assert len(vecs[0]) == 768
     assert abs(vecs[0][0] - 0.6) < 1e-6
+    # Second call hits LRU cache
+    vecs2 = await emb.embed(["hello world"])
+    assert vecs2 == vecs
 
     with pytest.raises(ValueError, match="EMBEDDING_API_KEY"):
         build_embedding_provider(Settings(embedding_provider="gemini", embedding_api_key="", llm_api_key=""))

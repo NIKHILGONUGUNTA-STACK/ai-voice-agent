@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     tts_api_url: str = ""
     tts_voice: str = "en-IN-NeerjaNeural"
     tts_voice_hi: str = "hi-IN-SwaraNeural"
+    tts_voice_te: str = "te-IN-ShrutiNeural"
+    tts_voice_ta: str = "ta-IN-PallaviNeural"
     tts_timeout_s: float = 5.0
 
     vad_provider: str = "silero"

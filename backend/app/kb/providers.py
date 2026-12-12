@@ -19,7 +19,7 @@ class EmbeddingProvider(ABC):
 
 
 class GeminiEmbeddingProvider(EmbeddingProvider):
-    """Multilingual embedding provider backed by Gemini (gemini-embedding-001)."""
+    """Multilingual embedding provider backed by Gemini (gemini-embedding-001) with LRU cache."""
 
     def __init__(
         self,
@@ -28,29 +28,35 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         model: str = "gemini-embedding-001",
         dim: int = 768,
         client: Any | None = None,
+        cache_size: int = 256,
     ) -> None:
         if not api_key and client is None:
             raise ValueError("EMBEDDING_API_KEY or LLM_API_KEY must be set for Gemini embeddings")
         self.model = model
         self.dim = dim
         self._client = client or genai.Client(api_key=api_key)
+        self._cache: dict[str, list[float]] = {}
+        self._cache_size = cache_size
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        resp = await self._client.aio.models.embed_content(
-            model=self.model,
-            contents=texts,
-            config=types.EmbedContentConfig(output_dimensionality=self.dim),
-        )
-        out: list[list[float]] = []
-        for emb in resp.embeddings:
-            vals = list(emb.values)
-            norm = math.sqrt(sum(v * v for v in vals))
-            if norm > 0:
-                vals = [v / norm for v in vals]
-            out.append(vals)
-        return out
+        missing = [t for t in texts if t not in self._cache]
+        if missing:
+            resp = await self._client.aio.models.embed_content(
+                model=self.model,
+                contents=missing,
+                config=types.EmbedContentConfig(output_dimensionality=self.dim),
+            )
+            for text, emb in zip(missing, resp.embeddings, strict=True):
+                vals = list(emb.values)
+                norm = math.sqrt(sum(v * v for v in vals))
+                if norm > 0:
+                    vals = [v / norm for v in vals]
+                if len(self._cache) >= self._cache_size:
+                    self._cache.pop(next(iter(self._cache)))
+                self._cache[text] = vals
+        return [self._cache[t] for t in texts]
 
 
 class FakeEmbeddingProvider(EmbeddingProvider):

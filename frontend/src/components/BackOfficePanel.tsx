@@ -3,7 +3,9 @@ import { AuditEventItem } from "../api";
 export interface ToolEventItem {
   id: number;
   name: string;
+  toolClass: string;
   status: string;
+  latencyMs: number;
   ts: string;
 }
 
@@ -37,19 +39,21 @@ export function BackOfficePanel({
         )}
       </div>
 
-      <div className="meta-row">
+      <div className="controls-row">
         <div>
-          <span className="label">Auth:</span> <strong>{authState}</strong>
+          <span className="muted">Auth:</span> <strong>{authState}</strong>
         </div>
         <div>
-          <span className="label">Workflow:</span> <strong>{workflowState}</strong>
+          <span className="muted">Workflow:</span> <strong>{workflowState}</strong>
         </div>
       </div>
 
       {simulatedSms && (
         <div className="sms-box">
           <strong>SIMULATED SMS ({simulatedSms.maskedMobile})</strong>
-          <div>One-Time Passcode: <code>{simulatedSms.otp}</code></div>
+          <div>
+            One-Time Passcode: <code>{simulatedSms.otp}</code>
+          </div>
         </div>
       )}
 
@@ -58,13 +62,28 @@ export function BackOfficePanel({
         {toolEvents.length === 0 ? (
           <p className="muted">No tool calls recorded in this session yet.</p>
         ) : (
-          <ul className="plain-list">
-            {toolEvents.map((te) => (
-              <li key={te.id}>
-                <code>{te.name}</code> — <span>{te.status}</span> <span className="muted">({te.ts})</span>
-              </li>
-            ))}
-          </ul>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Tool</th>
+                <th>Class</th>
+                <th>Status</th>
+                <th>Latency</th>
+              </tr>
+            </thead>
+            <tbody>
+              {toolEvents.map((te) => (
+                <tr key={te.id}>
+                  <td className="muted tabular">{te.ts}</td>
+                  <td><code>{te.name}</code></td>
+                  <td><span className="class-chip">{te.toolClass}</span></td>
+                  <td>{te.status}</td>
+                  <td className="tabular">{te.latencyMs} ms</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </div>
 

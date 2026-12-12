@@ -11,6 +11,10 @@ export default defineConfig({
         changeOrigin: true,
         ws: true,
       },
+      "/health": {
+        target: process.env.VITE_BACKEND_URL || "http://localhost:8002",
+        changeOrigin: true,
+      },
     },
   },
 });
