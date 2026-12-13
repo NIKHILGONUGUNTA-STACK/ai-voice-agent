@@ -5,14 +5,16 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.sessions import envelope
+from app.core.auth import TenantContext, get_tenant_context
 from app.core.packs import PACK_REGISTRY
 from app.db.models import Agent, AgentVersion, ApiKey, Organization, Workspace
 from app.db.session import get_db
@@ -106,9 +108,12 @@ async def list_agents(
     workspace_id: str | None = Query(default=None),
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
     stmt = select(Agent).order_by(Agent.created_at.desc())
-    if workspace_id:
+    if ctx.principal_type == "api_key":
+        stmt = stmt.where(Agent.workspace_id == ctx.tenant_id)
+    elif workspace_id:
         stmt = stmt.where(Agent.workspace_id == workspace_id)
     agents = list(await db.scalars(stmt))
     return envelope(
@@ -131,7 +136,10 @@ async def create_agent(
     body: CreateAgentRequest,
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
+    if ctx.principal_type == "api_key" and body.workspace_id != ctx.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant agent creation denied.")
     ws = await db.scalar(select(Workspace).where(Workspace.workspace_id == body.workspace_id))
     if ws is None:
         return envelope(
@@ -182,9 +190,12 @@ async def list_api_keys(
     workspace_id: str | None = Query(default=None),
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
     stmt = select(ApiKey).order_by(ApiKey.created_at.desc())
-    if workspace_id:
+    if ctx.principal_type == "api_key":
+        stmt = stmt.where(ApiKey.workspace_id == ctx.tenant_id)
+    elif workspace_id:
         stmt = stmt.where(ApiKey.workspace_id == workspace_id)
     keys = list(await db.scalars(stmt))
     return envelope(
@@ -207,7 +218,10 @@ async def create_api_key(
     body: CreateApiKeyRequest,
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
+    if ctx.principal_type == "api_key" and body.workspace_id != ctx.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant key creation denied.")
     ws = await db.scalar(select(Workspace).where(Workspace.workspace_id == body.workspace_id))
     if ws is None:
         return envelope(
@@ -239,3 +253,23 @@ async def create_api_key(
         },
         correlation_id=x_correlation_id,
     )
+
+
+@router.post("/api-keys/{key_id}/revoke")
+async def revoke_api_key(
+    key_id: str,
+    x_correlation_id: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+    ctx: TenantContext = Depends(get_tenant_context),
+) -> dict[str, Any]:
+    row = await db.scalar(select(ApiKey).where(ApiKey.key_id == key_id))
+    if row is None:
+        return envelope(
+            error={"code": "NOT_FOUND", "message": "API key not found."},
+            correlation_id=x_correlation_id,
+        )
+    if ctx.principal_type == "api_key" and row.workspace_id != ctx.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant key revocation denied.")
+    row.revoked_at = datetime.now(UTC)
+    await db.commit()
+    return envelope(data={"key_id": key_id, "revoked": True}, correlation_id=x_correlation_id)

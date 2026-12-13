@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,7 @@ from app.audit.writer import AuditEventType, AuditWriter
 from app.bank.service import MockBankService
 from app.channels.sms import FakeSMSProvider, SMSProvider, build_sms_provider
 from app.config import Settings, get_settings
+from app.core.auth import TenantContext, get_tenant_context
 from app.db.models import AuditEvent, Handoff, Turn
 from app.db.models import Session as DbSession
 from app.db.session import get_db
@@ -60,13 +61,18 @@ async def create_session(
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
-    corr_id = x_correlation_id or str(uuid.uuid4())
+    corr_id = x_correlation_id or ctx.request_id
     lang = (body.language if body else "auto").lower()
     if lang not in ("en", "hi", "hinglish", "te", "ta", "auto"):
         lang = "auto"
 
-    tenant_id = (body.tenant_id if body and body.tenant_id else "default").strip() or "default"
+    # Never allow an authenticated API key caller to spoof another tenant's tenant_id.
+    if ctx.principal_type == "api_key":
+        tenant_id = ctx.tenant_id
+    else:
+        tenant_id = (body.tenant_id if body and body.tenant_id else ctx.tenant_id).strip() or "default"
     agent_id = body.agent_id if body else None
     sess = DbSession(
         session_id=uuid.uuid4(),
@@ -111,11 +117,14 @@ async def issue_livekit_room_token(
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
-    corr_id = x_correlation_id or str(uuid.uuid4())
+    corr_id = x_correlation_id or ctx.request_id
     sess = await db.scalar(select(DbSession).where(DbSession.session_id == session_id))
     if sess is None:
         return envelope(error={"code": "NOT_FOUND", "message": "Session not found"}, correlation_id=corr_id)
+    if sess.tenant_id != ctx.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant access denied.")
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         return envelope(
             error={
@@ -152,11 +161,14 @@ async def auth_start(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
     sms: SMSProvider = Depends(get_sms),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
-    corr_id = x_correlation_id or str(uuid.uuid4())
+    corr_id = x_correlation_id or ctx.request_id
     sess = await db.scalar(select(DbSession).where(DbSession.session_id == session_id))
     if sess is None:
         return envelope(error={"code": "NOT_FOUND", "message": "Session not found"}, correlation_id=corr_id)
+    if sess.tenant_id != ctx.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant access denied.")
 
     if sess.auth_state == "LOCKED":
         return envelope(
@@ -271,8 +283,12 @@ async def get_session_audit(
     session_id: uuid.UUID,
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
-    corr_id = x_correlation_id or str(uuid.uuid4())
+    corr_id = x_correlation_id or ctx.request_id
+    sess = await db.scalar(select(DbSession).where(DbSession.session_id == session_id))
+    if sess is not None and sess.tenant_id != ctx.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-tenant access denied.")
     events = list(
         await db.scalars(
             select(AuditEvent)
@@ -320,9 +336,16 @@ async def get_session_audit(
 async def list_handoffs(
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
+    ctx: TenantContext = Depends(get_tenant_context),
 ) -> dict[str, Any]:
-    corr_id = x_correlation_id or str(uuid.uuid4())
-    rows = list(await db.scalars(select(Handoff).order_by(Handoff.created_at.desc())))
+    corr_id = x_correlation_id or ctx.request_id
+    rows = list(
+        await db.scalars(
+            select(Handoff)
+            .where(Handoff.tenant_id == ctx.tenant_id)
+            .order_by(Handoff.created_at.desc())
+        )
+    )
     return envelope(
         data=[
             {
