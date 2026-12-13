@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     sms_dlt_template_id: str = ""
     sms_timeout_s: float = 5.0
 
+    livekit_url: str = ""
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+
     audio_sample_rate: int = 16000
     audio_frame_ms: int = 20
     endpoint_silence_ms: int = 600

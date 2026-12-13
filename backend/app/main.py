@@ -45,6 +45,7 @@ async def lifespan(_app: FastAPI):
         stt=cfg.stt_provider,
         tts=cfg.tts_provider,
         sms=cfg.sms_provider,
+        livekit_configured=bool(cfg.livekit_url and cfg.livekit_api_key and cfg.livekit_api_secret),
         llm=cfg.llm_provider,
         embeddings=cfg.embedding_provider,
         vad=cfg.vad_provider,
@@ -91,6 +92,9 @@ async def health() -> dict[str, object]:
             "stt": settings.stt_provider,
             "tts": settings.tts_provider,
             "sms": settings.sms_provider,
+            "livekit": "configured"
+            if (settings.livekit_url and settings.livekit_api_key and settings.livekit_api_secret)
+            else "unconfigured",
             "llm": settings.llm_provider,
             "db": "postgres",
         },

@@ -19,6 +19,7 @@ from app.db.models import Session as DbSession
 from app.db.session import get_db
 from app.policy.masking import mask_mobile
 from app.runtime import issue_ws_token, otp_store
+from app.voice.livekit_transport import create_livekit_token
 
 router = APIRouter(prefix="/api/v1", tags=["sessions"])
 
@@ -102,6 +103,45 @@ async def create_session(
 
 def get_sms(settings: Settings = Depends(get_settings)) -> SMSProvider:
     return build_sms_provider(settings)
+
+
+@router.post("/sessions/{session_id}/livekit-token")
+async def issue_livekit_room_token(
+    session_id: uuid.UUID,
+    x_correlation_id: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    corr_id = x_correlation_id or str(uuid.uuid4())
+    sess = await db.scalar(select(DbSession).where(DbSession.session_id == session_id))
+    if sess is None:
+        return envelope(error={"code": "NOT_FOUND", "message": "Session not found"}, correlation_id=corr_id)
+    if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
+        return envelope(
+            error={
+                "code": "LIVEKIT_NOT_CONFIGURED",
+                "message": "LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must be set.",
+            },
+            correlation_id=corr_id,
+        )
+    room_name = f"va-{session_id}"
+    identity = f"caller-{str(session_id)[:8]}"
+    token = create_livekit_token(
+        api_key=settings.livekit_api_key,
+        api_secret=settings.livekit_api_secret,
+        room_name=room_name,
+        identity=identity,
+        metadata={"tenant_id": sess.tenant_id, "agent_id": sess.agent_id},
+    )
+    return envelope(
+        data={
+            "livekit_url": settings.livekit_url,
+            "room_name": room_name,
+            "identity": identity,
+            "token": token,
+        },
+        correlation_id=corr_id,
+    )
 
 
 @router.post("/sessions/{session_id}/auth/start")
