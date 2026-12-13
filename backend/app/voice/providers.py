@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import math
@@ -11,7 +12,7 @@ import wave
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 import edge_tts
 import httpx
@@ -265,6 +266,218 @@ class HTTPTTSProvider(TTSProvider):
                     yield chunk
 
 
+def _pcm16_to_wav_bytes(pcm16_audio: bytes, sample_rate: int) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16_audio)
+    return buf.getvalue()
+
+
+def _detect_script_lang(text: str, fallback: str) -> str:
+    if re.search(r"[\u0C00-\u0C7F]", text):
+        return "te"
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "ta"
+    if re.search(r"[\u0900-\u097F]", text):
+        return "hi"
+    return fallback.lower()
+
+
+class SarvamSTTProvider(STTProvider):
+    """Official Sarvam AI REST STT adapter (saarika:v2.5) for Indian multilingual speech."""
+
+    _LANG_MAP: ClassVar[dict[str, str]] = {
+        "en": "en-IN",
+        "hi": "hi-IN",
+        "te": "te-IN",
+        "ta": "ta-IN",
+        "hinglish": "unknown",
+        "auto": "unknown",
+    }
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        sample_rate: int = 16000,
+        timeout_s: float = 5.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if not api_key and client is None:
+            raise ValueError("STT_API_KEY must be set when STT_PROVIDER=sarvam")
+        self.api_key = api_key
+        self.sample_rate = sample_rate
+        self.timeout_s = timeout_s
+        self._client = client
+
+    async def transcribe(self, pcm16_audio: bytes, *, language_hint: str = "auto") -> STTResult:
+        if not pcm16_audio:
+            return STTResult(text="", language="en", confidence=0.0)
+        wav_bytes = _pcm16_to_wav_bytes(pcm16_audio, self.sample_rate)
+        lang_code = self._LANG_MAP.get(language_hint.lower(), "unknown")
+        close_after = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=self.timeout_s)
+        try:
+            resp = await client.post(
+                "https://api.sarvam.ai/speech-to-text",
+                headers={"api-subscription-key": self.api_key},
+                files={"file": ("speech.wav", wav_bytes, "audio/wav")},
+                data={"model": "saarika:v2.5", "language_code": lang_code},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        finally:
+            if close_after:
+                await client.aclose()
+        raw_lang = str(payload.get("language_code") or "en-IN").split("-")[0].lower()
+        if raw_lang not in ("en", "hi", "te", "ta"):
+            raw_lang = "en"
+        return STTResult(
+            text=str(payload.get("transcript", "")).strip(),
+            language=raw_lang,
+            confidence=0.92,
+        )
+
+
+class SarvamTTSProvider(TTSProvider):
+    """Official Sarvam AI REST TTS adapter (bulbul:v2) for Indian languages."""
+
+    _LANG_MAP: ClassVar[dict[str, str]] = {
+        "en": "en-IN",
+        "hinglish": "en-IN",
+        "hi": "hi-IN",
+        "te": "te-IN",
+        "ta": "ta-IN",
+    }
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        speaker: str = "anushka",
+        sample_rate: int = 16000,
+        frame_ms: int = 20,
+        timeout_s: float = 5.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if not api_key and client is None:
+            raise ValueError("TTS_API_KEY must be set when TTS_PROVIDER=sarvam")
+        self.api_key = api_key
+        self.speaker = speaker
+        self.sample_rate = sample_rate
+        self.chunk_bytes = (sample_rate * frame_ms // 1000) * 2
+        self.timeout_s = timeout_s
+        self._client = client
+
+    async def synthesize_stream(self, text: str, *, language: str = "en") -> AsyncIterator[bytes]:
+        clean = EdgeTTSProvider._clean_tts_text(text)
+        if not clean:
+            return
+        lang_key = _detect_script_lang(clean, language)
+        target_lang = self._LANG_MAP.get(lang_key, "en-IN")
+        close_after = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=self.timeout_s)
+        try:
+            resp = await client.post(
+                "https://api.sarvam.ai/text-to-speech",
+                headers={"api-subscription-key": self.api_key},
+                json={
+                    "inputs": [clean],
+                    "target_language_code": target_lang,
+                    "speaker": self.speaker,
+                    "model": "bulbul:v2",
+                    "speech_sample_rate": self.sample_rate,
+                    "enable_preprocessing": True,
+                },
+            )
+            resp.raise_for_status()
+            audios = resp.json().get("audios") or []
+        finally:
+            if close_after:
+                await client.aclose()
+        if not audios:
+            return
+        wav_bytes = base64.b64decode(audios[0])
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            pcm_bytes = wf.readframes(wf.getnframes())
+        for i in range(0, len(pcm_bytes), self.chunk_bytes):
+            yield pcm_bytes[i : i + self.chunk_bytes]
+
+
+class AzureTTSProvider(TTSProvider):
+    """Official Azure AI Speech REST TTS adapter outputting 16 kHz PCM16."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        region: str = "centralindia",
+        voice_en: str = "en-IN-NeerjaNeural",
+        voice_hi: str = "hi-IN-SwaraNeural",
+        voice_te: str = "te-IN-ShrutiNeural",
+        voice_ta: str = "ta-IN-PallaviNeural",
+        sample_rate: int = 16000,
+        frame_ms: int = 20,
+        timeout_s: float = 5.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if not api_key and client is None:
+            raise ValueError("TTS_API_KEY must be set when TTS_PROVIDER=azure")
+        self.api_key = api_key
+        self.region = region
+        self.voice_map = {
+            "en": ("en-IN", voice_en),
+            "hinglish": ("en-IN", voice_en),
+            "hi": ("hi-IN", voice_hi),
+            "te": ("te-IN", voice_te),
+            "ta": ("ta-IN", voice_ta),
+        }
+        self.sample_rate = sample_rate
+        self.chunk_bytes = (sample_rate * frame_ms // 1000) * 2
+        self.timeout_s = timeout_s
+        self._client = client
+
+    async def synthesize_stream(self, text: str, *, language: str = "en") -> AsyncIterator[bytes]:
+        clean = EdgeTTSProvider._clean_tts_text(text)
+        if not clean:
+            return
+        lang_key = _detect_script_lang(clean, language)
+        xml_lang, voice_name = self.voice_map.get(lang_key, ("en-IN", self.voice_map["en"][1]))
+        escaped = clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        ssml = (
+            f"<speak version='1.0' xml:lang='{xml_lang}'>"
+            f"<voice xml:lang='{xml_lang}' name='{voice_name}'>{escaped}</voice></speak>"
+        )
+        url = f"https://{self.region}.tts.speech.microsoft.com/cognitiveservices/v1"
+        headers = {
+            "Ocp-Apim-Subscription-Key": self.api_key,
+            "Content-Type": "application/ssml+xml",
+            "X-Microsoft-OutputFormat": "raw-16khz-16bit-mono-pcm",
+            "User-Agent": "voice-agent",
+        }
+        close_after = self._client is None
+        client = self._client or httpx.AsyncClient(timeout=self.timeout_s)
+        try:
+            async with client.stream("POST", url, headers=headers, content=ssml.encode("utf-8")) as resp:
+                resp.raise_for_status()
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
+                    buf.extend(chunk)
+                    while len(buf) >= self.chunk_bytes:
+                        yield bytes(buf[: self.chunk_bytes])
+                        del buf[: self.chunk_bytes]
+                if buf:
+                    yield bytes(buf)
+        finally:
+            if close_after:
+                await client.aclose()
+
+
 def build_stt_provider(settings: Settings) -> STTProvider:
     prov = settings.stt_provider.lower().strip()
     if prov == "gemini":
@@ -272,6 +485,12 @@ def build_stt_provider(settings: Settings) -> STTProvider:
             api_key=settings.stt_api_key or settings.llm_api_key,
             model=settings.stt_model,
             sample_rate=settings.audio_sample_rate,
+        )
+    if prov == "sarvam":
+        return SarvamSTTProvider(
+            api_key=settings.stt_api_key,
+            sample_rate=settings.audio_sample_rate,
+            timeout_s=settings.stt_timeout_s,
         )
     if prov == "http":
         return HTTPSTTProvider(
@@ -294,6 +513,26 @@ def build_tts_provider(settings: Settings) -> TTSProvider:
             voice_ta=settings.tts_voice_ta,
             sample_rate=settings.audio_sample_rate,
             frame_ms=settings.audio_frame_ms,
+        )
+    if prov == "azure":
+        return AzureTTSProvider(
+            api_key=settings.tts_api_key,
+            region=settings.azure_speech_region,
+            voice_en=settings.tts_voice,
+            voice_hi=settings.tts_voice_hi,
+            voice_te=settings.tts_voice_te,
+            voice_ta=settings.tts_voice_ta,
+            sample_rate=settings.audio_sample_rate,
+            frame_ms=settings.audio_frame_ms,
+            timeout_s=settings.tts_timeout_s,
+        )
+    if prov == "sarvam":
+        return SarvamTTSProvider(
+            api_key=settings.tts_api_key,
+            speaker=settings.sarvam_tts_speaker,
+            sample_rate=settings.audio_sample_rate,
+            frame_ms=settings.audio_frame_ms,
+            timeout_s=settings.tts_timeout_s,
         )
     if prov == "http":
         return HTTPTTSProvider(

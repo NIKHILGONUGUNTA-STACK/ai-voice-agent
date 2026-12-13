@@ -33,7 +33,26 @@ def validate_production_secrets(cfg: Settings) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    validate_production_secrets(get_settings())
+    cfg = get_settings()
+    validate_production_secrets(cfg)
+    log = structlog.get_logger("startup")
+    log.info(
+        "providers_configured",
+        app_env=cfg.app_env,
+        stt=cfg.stt_provider,
+        tts=cfg.tts_provider,
+        llm=cfg.llm_provider,
+        embeddings=cfg.embedding_provider,
+        vad=cfg.vad_provider,
+        redis_configured=bool(cfg.redis_url),
+        any_fake="fake"
+        in (
+            cfg.stt_provider.lower(),
+            cfg.tts_provider.lower(),
+            cfg.llm_provider.lower(),
+            cfg.embedding_provider.lower(),
+        ),
+    )
     yield
 
 

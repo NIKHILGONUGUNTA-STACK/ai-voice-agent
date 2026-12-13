@@ -331,3 +331,60 @@ async def test_live_edge_tts_and_gemini_stt_roundtrip_if_key_present():
     stt = GeminiSTTProvider(api_key=settings.llm_api_key, model="gemini-3.5-flash-lite")
     res = await stt.transcribe(audio, language_hint="en")
     assert "5000" in res.text or "balance" in res.text.lower()
+
+
+async def test_sarvam_and_azure_adapters():
+    import base64
+    import io
+    import wave
+
+    import httpx
+
+    from app.voice.providers import (
+        AzureTTSProvider,
+        SarvamSTTProvider,
+        SarvamTTSProvider,
+        _pcm16_to_wav_bytes,
+    )
+
+    def _sarvam_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("api-subscription-key") == "test-sarvam-key"
+        if str(request.url).endswith("/speech-to-text"):
+            return httpx.Response(200, json={"transcript": "Mera balance check karo", "language_code": "hi-IN"})
+        wav_bytes = _pcm16_to_wav_bytes(_pcm_tone(300, samples=640), 16000)
+        return httpx.Response(200, json={"audios": [base64.b64encode(wav_bytes).decode("ascii")]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_sarvam_handler))
+    sarvam_stt = SarvamSTTProvider(api_key="test-sarvam-key", client=client)
+    stt_res = await sarvam_stt.transcribe(_pcm_tone(300, samples=640), language_hint="hinglish")
+    assert stt_res.text == "Mera balance check karo"
+    assert stt_res.language == "hi"
+
+    sarvam_tts = SarvamTTSProvider(api_key="test-sarvam-key", client=client)
+    chunks = [c async for c in sarvam_tts.synthesize_stream("नमस्ते", language="en")]
+    assert sum(len(c) for c in chunks) == 1280
+    await client.aclose()
+
+    captured_ssml = {}
+
+    def _azure_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Ocp-Apim-Subscription-Key") == "test-azure-key"
+        assert request.headers.get("X-Microsoft-OutputFormat") == "raw-16khz-16bit-mono-pcm"
+        captured_ssml["body"] = request.content.decode("utf-8")
+        return httpx.Response(200, content=_pcm_tone(200, samples=640))
+
+    az_client = httpx.AsyncClient(transport=httpx.MockTransport(_azure_handler))
+    azure_tts = AzureTTSProvider(api_key="test-azure-key", region="centralindia", client=az_client)
+    az_chunks = [c async for c in azure_tts.synthesize_stream("నమస్కారం", language="auto")]
+    assert sum(len(c) for c in az_chunks) == 1280
+    assert "te-IN-ShrutiNeural" in captured_ssml["body"]
+    await az_client.aclose()
+
+    # Factory routing
+    s_cfg = Settings(app_env="production", stt_provider="sarvam", stt_api_key="k", tts_provider="azure", tts_api_key="k2")
+    assert isinstance(build_stt_provider(s_cfg), SarvamSTTProvider)
+    assert isinstance(build_tts_provider(s_cfg), AzureTTSProvider)
+    s_cfg_sarvam = Settings(app_env="production", stt_provider="sarvam", stt_api_key="k", tts_provider="sarvam", tts_api_key="k2")
+    assert isinstance(build_tts_provider(s_cfg_sarvam), SarvamTTSProvider)
+    # Keep unused imports quiet
+    assert io.BytesIO is not None and wave.open is not None

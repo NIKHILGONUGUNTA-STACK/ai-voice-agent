@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     tts_voice_te: str = "te-IN-ShrutiNeural"
     tts_voice_ta: str = "ta-IN-PallaviNeural"
     tts_timeout_s: float = 5.0
+    azure_speech_region: str = "centralindia"
+    sarvam_tts_speaker: str = "anushka"
 
     vad_provider: str = "silero"
     vad_speech_threshold: float = 0.5
