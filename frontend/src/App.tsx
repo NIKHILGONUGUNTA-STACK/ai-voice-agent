@@ -1,27 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AgentItem,
   AnalyticsSummary,
   AuditEventItem,
   createSession,
+  fetchAgents,
   fetchAnalytics,
   fetchHandoffs,
   fetchHealth,
+  fetchPacks,
   fetchSessionAudit,
+  fetchTenants,
   HandoffItem,
   HealthStatus,
+  PackItem,
+  TenantItem,
 } from "./api";
 import { AgentDesk } from "./components/AgentDesk";
 import { AgentPresencePanel } from "./components/AgentPresencePanel";
 import { AnalyticsTab } from "./components/AnalyticsTab";
 import { BackOfficePanel, ToolEventItem } from "./components/BackOfficePanel";
 import { ConfirmationCard } from "./components/ConfirmationCard";
+import { ControlPlanePanel } from "./components/ControlPlanePanel";
 import { LevelMeter } from "./components/LevelMeter";
 import { SecureOtpModal } from "./components/SecureOtpModal";
 import { StatePill, VoiceUiState } from "./components/StatePill";
 import { appConfig, buildWsUrl } from "./config";
 import { getUiCatalog } from "./i18n";
 
-type TabId = "console" | "backoffice" | "desk" | "analytics";
+type TabId = "console" | "backoffice" | "desk" | "analytics" | "controlplane";
 
 interface TranscriptLine {
   id: number;
@@ -57,6 +64,9 @@ export function App() {
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
   const [handoffs, setHandoffs] = useState<HandoffItem[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [packs, setPacks] = useState<PackItem[]>([]);
+  const [tenants, setTenants] = useState<TenantItem[]>([]);
+  const [agents, setAgents] = useState<AgentItem[]>([]);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [otpOpen, setOtpOpen] = useState(false);
   const [simulatedSms, setSimulatedSms] = useState<{ maskedMobile: string; otp: string } | null>(null);
@@ -115,6 +125,17 @@ export function App() {
   async function refreshAnalytics() {
     const res = await fetchAnalytics();
     if (res.data) setAnalytics(res.data);
+  }
+
+  async function refreshControlPlane() {
+    const [pList, tRes, aRes] = await Promise.all([
+      fetchPacks(),
+      fetchTenants(),
+      fetchAgents(),
+    ]);
+    setPacks(pList);
+    if (tRes.data) setTenants(tRes.data);
+    if (aRes.data) setAgents(aRes.data);
   }
 
   useEffect(() => {
@@ -481,12 +502,13 @@ export function App() {
           Customer: {t.tabs.call}
         </button>
         <span className="nav-divider" aria-hidden="true">|</span>
-        <span className="nav-group-label">Bank Operations:</span>
+        <span className="nav-group-label">Operations:</span>
         {(
           [
             ["backoffice", t.tabs.backOffice],
             ["desk", `${t.tabs.agentDesk} (${handoffs.length})`],
             ["analytics", t.tabs.analytics],
+            ["controlplane", "Control Plane"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -498,6 +520,7 @@ export function App() {
               if (id === "desk") refreshHandoffs();
               if (id === "analytics") refreshAnalytics();
               if (id === "backoffice") refreshAudit();
+              if (id === "controlplane") refreshControlPlane();
             }}
           >
             {label}
@@ -687,6 +710,17 @@ export function App() {
             emptyLabel={t.labels.notEnoughData}
             refreshLabel={t.controls.refresh}
             onRefresh={refreshAnalytics}
+          />
+        </main>
+      )}
+
+      {activeTab === "controlplane" && (
+        <main>
+          <ControlPlanePanel
+            packs={packs}
+            tenants={tenants}
+            agents={agents}
+            onRefresh={refreshControlPlane}
           />
         </main>
       )}

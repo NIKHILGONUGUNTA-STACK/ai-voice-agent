@@ -1,11 +1,12 @@
 {
-  "appTitle": "Voice Agent",
-  "simulatedBanner": "SIMULATED INTEGRATION: demo data, no real bank or live SMS.",
+  "appTitle": "Voice Agent Platform",
+  "simulatedBanner": "AI VOICE PLATFORM: Policy-controlled, audited voice & messaging runtime.",
   "tabs": {
     "call": "Call",
     "backOffice": "Back-Office",
     "agentDesk": "Agent Desk",
-    "analytics": "Analytics"
+    "analytics": "Analytics",
+    "controlPlane": "Control Plane"
   },
   "controls": {
     "startCall": "Start call",
@@ -39,7 +40,7 @@
     "toolCalls": "Tool calls",
     "workflow": "Workflow",
     "auditTrail": "Audit trail",
-    "simulatedSms": "SIMULATED SMS",
+    "simulatedSms": "OTP DELIVERY",
     "notEnoughData": "Not enough data",
     "interruptedTag": "Interrupted",
     "verified": "Verified",

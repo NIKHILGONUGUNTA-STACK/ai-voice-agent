@@ -1,11 +1,12 @@
 {
-  "appTitle": "Voice Agent",
-  "simulatedBanner": "सिमुलेटेड इंटीग्रेशन: केवल सिंथेटिक डेटा, कोई वास्तविक बैंक नहीं।",
+  "appTitle": "Voice Agent Platform",
+  "simulatedBanner": "एआई वॉइस प्लेटफ़ॉर्म: नीति-नियंत्रित और ऑडिटेड वॉइस असिस्टेंट।",
   "tabs": {
     "call": "कॉल",
     "backOffice": "बैक-ऑफिस",
     "agentDesk": "एजेंट डेस्क",
-    "analytics": "एनालिटिक्स"
+    "analytics": "एनालिटिक्स",
+    "controlPlane": "कंट्रोल प्लेन"
   },
   "controls": {
     "startCall": "कॉल शुरू करें",
@@ -39,7 +40,7 @@
     "toolCalls": "टूल कॉल्स",
     "workflow": "वर्कफ़्लो",
     "auditTrail": "ऑडिट ट्रेल",
-    "simulatedSms": "सिमुलेटेड एसएमएस",
+    "simulatedSms": "ओटीपी डिलीवरी",
     "notEnoughData": "पर्याप्त डेटा नहीं है",
     "interruptedTag": "बाधित",
     "verified": "सत्यापित",

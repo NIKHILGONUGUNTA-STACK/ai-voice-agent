@@ -249,7 +249,7 @@ async def test_ws_voice_pipeline_and_barge_in(tmp_path: Path):
                 ws.send_text(json.dumps({"type": "session.start", "lang_pref": "hinglish"}))
                 ready = json.loads(ws.receive_text())
                 assert ready["type"] == "session.ready"
-                assert "simulated" in ready["disclosure"].lower()
+                assert "ai-assisted" in ready["disclosure"].lower()
 
                 # Stream speech + silence frames to trigger VAD -> FakeSTT -> Orchestrator -> FakeTTS
                 ws.send_bytes(_pcm_tone(1200))

@@ -22,7 +22,7 @@ from app.runtime import issue_ws_token, otp_store
 router = APIRouter(prefix="/api/v1", tags=["sessions"])
 
 SIMULATED_DISCLOSURE = (
-    "Welcome to Voice Agent. Please note this is a simulated banking integration for demonstration."
+    "Welcome to Voice Agent Platform. This call is AI-assisted and audited for quality."
 )
 
 
@@ -36,6 +36,8 @@ def envelope(data: Any = None, error: dict[str, str] | None = None, correlation_
 
 class CreateSessionRequest(BaseModel):
     language: str = "auto"
+    tenant_id: str = "default"
+    agent_id: str | None = None
 
 
 class AuthStartRequest(BaseModel):
@@ -62,8 +64,12 @@ async def create_session(
     if lang not in ("en", "hi", "hinglish", "te", "ta", "auto"):
         lang = "auto"
 
+    tenant_id = (body.tenant_id if body and body.tenant_id else "default").strip() or "default"
+    agent_id = body.agent_id if body else None
     sess = DbSession(
         session_id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        agent_id=agent_id,
         language=lang,
         auth_state="UNAUTHENTICATED",
         workflow_state="IDLE",

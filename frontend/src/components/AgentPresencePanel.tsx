@@ -15,9 +15,9 @@ interface AgentPresencePanelProps {
 const BAR_WEIGHTS = [0.4, 0.7, 0.95, 0.6, 1.0, 0.75, 0.9, 0.55, 0.45];
 
 const QUICK_PROMPTS = [
-  "What is the 1 year FD interest rate?",
-  "What is my savings account balance?",
-  "Block my debit card",
+  "What services or plans do you offer?",
+  "Check my account or service status",
+  "Update my notification preferences",
   "I want to speak to a human agent",
 ];
 

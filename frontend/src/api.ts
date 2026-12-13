@@ -138,3 +138,57 @@ export async function fetchHealth(): Promise<HealthStatus | null> {
     return null;
   }
 }
+
+export interface PackItem {
+  pack_id: string;
+  version: string;
+  display_name: string;
+  vertical: string;
+  tools: string[];
+}
+
+export interface TenantItem {
+  org_id: string;
+  name: string;
+  slug: string;
+  region: string;
+  workspaces: { workspace_id: string; name: string; env: string }[];
+}
+
+export interface AgentItem {
+  agent_id: string;
+  workspace_id: string;
+  name: string;
+  pack_id: string;
+  default_language: string;
+}
+
+export async function fetchPacks(): Promise<PackItem[]> {
+  const resp = await fetch(`${appConfig.apiBaseUrl}/api/v1/packs`);
+  if (!resp.ok) return [];
+  const data = await resp.json();
+  return data.packs ?? [];
+}
+
+export function fetchTenants() {
+  return request<TenantItem[]>("/api/v1/tenants");
+}
+
+export function createTenant(name: string, slug: string, region = "ap-south-1") {
+  return request<{ org_id: string; workspace_id: string }>("/api/v1/tenants", {
+    method: "POST",
+    body: JSON.stringify({ name, slug, region }),
+  });
+}
+
+export function fetchAgents(workspaceId?: string) {
+  const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
+  return request<AgentItem[]>(`/api/v1/agents${qs}`);
+}
+
+export function createAgent(workspaceId: string, name: string, packId: string) {
+  return request<AgentItem>("/api/v1/agents", {
+    method: "POST",
+    body: JSON.stringify({ workspace_id: workspaceId, name, pack_id: packId }),
+  });
+}

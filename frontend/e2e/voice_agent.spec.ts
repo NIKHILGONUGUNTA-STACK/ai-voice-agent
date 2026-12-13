@@ -6,15 +6,15 @@ test.describe("Voice Agent E2E (J1-J4)", () => {
   }) => {
     await page.goto("/?debug=1");
 
-    // Global shell: Simulated banner & live providers
-    await expect(page.locator(".sim-banner")).toContainText("SIMULATED INTEGRATION");
+    // Global shell: Platform banner & live providers
+    await expect(page.locator(".sim-banner")).toContainText("AI VOICE PLATFORM");
     await expect(page.locator(".provider-row")).toContainText("DB: OK");
     await expect(page.locator(".provider-row")).toContainText("LLM: OK");
 
     // Start Call (auto-starts mic with Chromium fake media device)
     await page.getByRole("button", { name: "Start call" }).click();
     await expect(page.getByRole("status")).toContainText("Listening");
-    await expect(page.locator(".transcript-box")).toContainText("simulated banking integration", {
+    await expect(page.locator(".transcript-box")).toContainText("AI-assisted", {
       timeout: 15000,
     });
 

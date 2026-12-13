@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import app.packs.banking
 from app.api.analytics import router as analytics_router
+from app.api.control_plane import router as control_plane_router
 from app.api.sessions import router as sessions_router
 from app.config import Settings, get_settings
 from app.core.packs import PACK_REGISTRY
@@ -71,6 +72,7 @@ app.add_middleware(
 
 app.include_router(sessions_router)
 app.include_router(analytics_router)
+app.include_router(control_plane_router)
 app.include_router(voice_ws_router)
 
 
