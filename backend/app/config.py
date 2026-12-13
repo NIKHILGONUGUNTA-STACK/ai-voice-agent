@@ -55,6 +55,13 @@ class Settings(BaseSettings):
 
     tool_timeout_s: float = 3.0
 
+    sms_provider: str = "fake"
+    sms_api_key: str = ""
+    sms_account_sid: str = ""
+    sms_sender_id: str = ""
+    sms_dlt_template_id: str = ""
+    sms_timeout_s: float = 5.0
+
     audio_sample_rate: int = 16000
     audio_frame_ms: int = 20
     endpoint_silence_ms: int = 600

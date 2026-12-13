@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.writer import AuditEventType, AuditWriter
 from app.bank.service import MockBankService
+from app.channels.sms import FakeSMSProvider, SMSProvider, build_sms_provider
 from app.config import Settings, get_settings
 from app.db.models import AuditEvent, Handoff, Turn
 from app.db.models import Session as DbSession
@@ -99,6 +100,10 @@ async def create_session(
     )
 
 
+def get_sms(settings: Settings = Depends(get_settings)) -> SMSProvider:
+    return build_sms_provider(settings)
+
+
 @router.post("/sessions/{session_id}/auth/start")
 async def auth_start(
     session_id: uuid.UUID,
@@ -106,6 +111,7 @@ async def auth_start(
     x_correlation_id: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    sms: SMSProvider = Depends(get_sms),
 ) -> dict[str, Any]:
     corr_id = x_correlation_id or str(uuid.uuid4())
     sess = await db.scalar(select(DbSession).where(DbSession.session_id == session_id))
@@ -135,6 +141,11 @@ async def auth_start(
         )
 
     otp = otp_store.issue(session_id, cust.customer_id, settings.auth_idle_timeout_s)
+    sms_res = await sms.send_sms(
+        to_mobile=cust.mobile,
+        body=f"Your verification code is {otp}. Valid for 10 minutes.",
+        otp=otp,
+    )
     sess.auth_state = "IDENTIFIED"
     await AuditWriter(db).write(
         session_id=session_id,
@@ -142,18 +153,24 @@ async def auth_start(
         actor="auth_service",
         outcome="PENDING",
         correlation_id=corr_id,
-        detail={"masked_mobile": mask_mobile(cust.mobile)},
+        detail={
+            "masked_mobile": mask_mobile(cust.mobile),
+            "sms_provider": sms_res.provider,
+            "sms_status": sms_res.status,
+        },
     )
     await db.commit()
 
-    return envelope(
-        data={
-            "auth_state": sess.auth_state,
-            "masked_mobile": mask_mobile(cust.mobile),
-            "simulated_sms_otp": otp,
-        },
-        correlation_id=corr_id,
-    )
+    payload: dict[str, Any] = {
+        "auth_state": sess.auth_state,
+        "masked_mobile": mask_mobile(cust.mobile),
+        "sms_provider": sms_res.provider,
+        "sms_status": sms_res.status,
+    }
+    if isinstance(sms, FakeSMSProvider):
+        payload["simulated_sms_otp"] = otp
+
+    return envelope(data=payload, correlation_id=corr_id)
 
 
 @router.post("/sessions/{session_id}/auth/verify")
