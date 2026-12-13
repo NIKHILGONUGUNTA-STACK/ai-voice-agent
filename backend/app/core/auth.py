@@ -87,6 +87,8 @@ async def get_tenant_context(
     ws = await db.scalar(select(Workspace).where(Workspace.workspace_id == key_row.workspace_id))
     org_id = ws.org_id if ws is not None else "unknown"
     key_row.last_used_at = datetime.now(UTC)
+    await db.flush()
+    await db.commit()
 
     ctx = TenantContext(
         tenant_id=key_row.workspace_id,
@@ -98,3 +100,15 @@ async def get_tenant_context(
     )
     await set_pg_tenant_local(db, ctx.tenant_id)
     return ctx
+
+
+def require_scopes(ctx: TenantContext, *needed: str) -> None:
+    """Enforce API key scopes ('*' grants all)."""
+    if "*" in ctx.scopes:
+        return
+    missing = [s for s in needed if s not in ctx.scopes]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Missing required API key scope(s): {', '.join(missing)}",
+        )

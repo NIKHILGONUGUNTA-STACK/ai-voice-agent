@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.runtime_resolver import load_snapshot_for_session
 from app.api.sessions import SIMULATED_DISCLOSURE
 from app.audit.writer import AuditEventType, AuditWriter
 from app.config import Settings, get_settings
@@ -60,7 +61,8 @@ async def voice_websocket(
         return
 
     await websocket.accept()
-    orchestrator = build_orchestrator(db, settings)
+    snapshot = await load_snapshot_for_session(db, sess)
+    orchestrator = build_orchestrator(db, settings, snapshot=snapshot)
     turn_mgr = TurnManager(session_id=session_id, orchestrator=orchestrator)
     vad = build_vad_provider(settings)
     audio_buf = bytearray()

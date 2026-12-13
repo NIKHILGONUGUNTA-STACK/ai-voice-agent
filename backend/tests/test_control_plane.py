@@ -44,14 +44,17 @@ async def test_control_plane_tenants_agents_keys_and_session(tmp_path):
             )
             assert r_dup.json()["error"]["code"] == "SLUG_EXISTS"
 
-            # Create agent bound to banking pack
+            # Create agent bound to banking pack, publish & deploy v1
             r_a = client.post(
                 "/api/v1/agents",
                 json={"workspace_id": ws_id, "name": "Support Voice", "pack_id": "banking"},
             )
             assert r_a.status_code == 200
             agent_id = r_a.json()["data"]["agent_id"]
+            ver_id = r_a.json()["data"]["version_id"]
             assert r_a.json()["data"]["version"] == 1
+            assert client.post(f"/api/v1/agents/{agent_id}/versions/{ver_id}/publish").status_code == 200
+            assert client.post(f"/api/v1/agents/{agent_id}/deploy", json={"version_id": ver_id}).status_code == 200
 
             # Create API key (raw secret returned once, masked in list)
             r_k = client.post(

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.llm import FakeLLMProvider, GeminiLLMProvider, LLMProvider
 from app.agent.orchestrator import Orchestrator
+from app.agent.runtime_resolver import AgentRuntimeSnapshot
 from app.config import Settings
 from app.db.models import Session as DbSession
 from app.kb.providers import EmbeddingProvider, FakeEmbeddingProvider, GeminiEmbeddingProvider
@@ -213,6 +214,7 @@ def build_orchestrator(
     *,
     llm: LLMProvider | None = None,
     embedder: EmbeddingProvider | None = None,
+    snapshot: AgentRuntimeSnapshot | None = None,
 ) -> Orchestrator:
     emb = embedder or build_embedding_provider(settings)
     retriever = KBRetriever(db, emb, min_similarity=settings.kb_min_similarity)
@@ -242,4 +244,19 @@ def build_orchestrator(
         public_handler=public_handler,
         escalation_handler=escalation_handler,
     )
-    return Orchestrator(db, gateway, llm or build_llm_provider(settings))
+    resolved_llm = llm
+    if resolved_llm is None:
+        if snapshot is not None and settings.llm_provider.lower().strip() != "fake":
+            eff_settings = settings.model_copy(
+                update={"llm_provider": snapshot.model_provider, "llm_model": snapshot.model_name}
+            )
+            resolved_llm = build_llm_provider(eff_settings)
+        else:
+            resolved_llm = build_llm_provider(settings)
+    return Orchestrator(
+        db,
+        gateway,
+        resolved_llm,
+        allowed_tools=snapshot.allowed_tools if snapshot is not None else None,
+        custom_instructions=snapshot.system_instructions if snapshot is not None else "",
+    )

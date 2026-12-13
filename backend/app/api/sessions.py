@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.runtime_resolver import build_snapshot, resolve_deployed_version
 from app.audit.writer import AuditEventType, AuditWriter
 from app.bank.service import MockBankService
 from app.channels.sms import FakeSMSProvider, SMSProvider, build_sms_provider
@@ -74,10 +75,24 @@ async def create_session(
     else:
         tenant_id = (body.tenant_id if body and body.tenant_id else ctx.tenant_id).strip() or "default"
     agent_id = body.agent_id if body else None
+    agent_version_id: str | None = None
+    disclosure = SIMULATED_DISCLOSURE
+
+    if agent_id:
+        agent, ver = await resolve_deployed_version(db, agent_id, tenant_id)
+        tenant_id = agent.workspace_id
+        agent_version_id = ver.version_id
+        snap = build_snapshot(agent, ver)
+        if snap.disclosure:
+            disclosure = snap.disclosure
+        if lang == "auto" and snap.default_language in ("en", "hi", "hinglish", "te", "ta"):
+            lang = snap.default_language
+
     sess = DbSession(
         session_id=uuid.uuid4(),
         tenant_id=tenant_id,
         agent_id=agent_id,
+        agent_version_id=agent_version_id,
         language=lang,
         auth_state="UNAUTHENTICATED",
         workflow_state="IDLE",
@@ -91,7 +106,7 @@ async def create_session(
         actor="caller",
         outcome="SUCCESS",
         correlation_id=corr_id,
-        detail={"language": sess.language},
+        detail={"language": sess.language, "agent_id": agent_id, "agent_version_id": agent_version_id},
     )
     await db.commit()
 
@@ -99,9 +114,11 @@ async def create_session(
     return envelope(
         data={
             "session_id": str(sess.session_id),
+            "agent_id": agent_id,
+            "agent_version_id": agent_version_id,
             "ws_url": f"/api/v1/sessions/{sess.session_id}/audio?token={ws_token}",
             "ws_token": ws_token,
-            "disclosure": SIMULATED_DISCLOSURE,
+            "disclosure": disclosure,
         },
         correlation_id=corr_id,
     )

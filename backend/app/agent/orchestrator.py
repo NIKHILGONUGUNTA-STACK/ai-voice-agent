@@ -57,10 +57,15 @@ class Orchestrator:
         db: AsyncSession,
         gateway: PolicyGateway,
         llm: LLMProvider,
+        *,
+        allowed_tools: frozenset[str] | None = None,
+        custom_instructions: str = "",
     ) -> None:
         self.db = db
         self.gateway = gateway
         self.llm = llm
+        self.allowed_tools = allowed_tools
+        self.custom_instructions = custom_instructions
         self.audit = AuditWriter(db)
         self._contexts: dict[uuid.UUID, SessionContext] = {}
 
@@ -234,17 +239,23 @@ class Orchestrator:
         else:
             # Standard LLM + PolicyGateway loop (bounded to 4 tool steps per turn)
             prompt_ver, sys_prompt = build_system_prompt(lang, disclosure_spoken=ctx.disclosure_spoken)
+            if self.custom_instructions:
+                sys_prompt = f"{sys_prompt}\n\nAgent Instructions:\n{self.custom_instructions}"
             ctx.disclosure_spoken = True
             tool_results: list[dict[str, Any]] = []
             intent = "GENERAL_INFO"
             reply_text = ""
+
+            decls = llm_declarations()
+            if self.allowed_tools is not None:
+                decls = [d for d in decls if d["name"] in self.allowed_tools]
 
             try:
                 for _step in range(4):
                     llm_resp = await self.llm.generate(
                         system_prompt=sys_prompt,
                         history=ctx.history,
-                        tools=llm_declarations(),
+                        tools=decls,
                         tool_results=tool_results or None,
                         focus=ctx.focus,
                         language=lang,
@@ -298,6 +309,21 @@ class Orchestrator:
                     awaiting_confirm = False
                     for tc in llm_resp.tool_calls:
                         t_tool = time.perf_counter()
+                        if self.allowed_tools is not None and tc.name not in self.allowed_tools:
+                            tool_events.append({
+                                "name": tc.name,
+                                "class": "forbidden",
+                                "status": "error",
+                                "latency_ms": 0.0,
+                            })
+                            tool_results.append({
+                                "name": tc.name,
+                                "result": {
+                                    "status": "error",
+                                    "error": f"Tool {tc.name!r} is not permitted for this agent.",
+                                },
+                            })
+                            continue
                         gw_res = await self.gateway.call(
                             session, tc.name, tc.arguments, correlation_id=corr_id
                         )

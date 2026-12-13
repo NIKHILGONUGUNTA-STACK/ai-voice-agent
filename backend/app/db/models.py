@@ -133,6 +133,7 @@ class Session(Base):
     session_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[str] = mapped_column(String, nullable=False, default="default", index=True)
     agent_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    agent_version_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     customer_id: Mapped[str | None] = mapped_column(String, nullable=True)
     language: Mapped[str] = mapped_column(String, nullable=False, default="en")
     auth_state: Mapped[str] = mapped_column(String, nullable=False, default="UNAUTHENTICATED")
@@ -284,6 +285,8 @@ class Agent(Base):
     name: Mapped[str] = mapped_column(String, nullable=False)
     pack_id: Mapped[str] = mapped_column(String, nullable=False, default="banking")
     default_language: Mapped[str] = mapped_column(String, nullable=False, default="auto")
+    deployed_version_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    deployment_status: Mapped[str] = mapped_column(String, nullable=False, default="IDLE")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -291,10 +294,30 @@ class AgentVersion(Base):
     __tablename__ = "agent_versions"
 
     version_id: Mapped[str] = mapped_column(String, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String, ForeignKey("workspaces.workspace_id"), nullable=False, default="default", index=True
+    )
     agent_id: Mapped[str] = mapped_column(
         String, ForeignKey("agents.agent_id"), nullable=False, index=True
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     spec_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    status: Mapped[str] = mapped_column(String, nullable=False, default="draft")
+    status: Mapped[str] = mapped_column(String, nullable=False, default="DRAFT")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AgentDeployment(Base):
+    __tablename__ = "agent_deployments"
+
+    deployment_id: Mapped[str] = mapped_column(String, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String, ForeignKey("workspaces.workspace_id"), nullable=False, index=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String, ForeignKey("agents.agent_id"), nullable=False, index=True
+    )
+    version_id: Mapped[str] = mapped_column(
+        String, ForeignKey("agent_versions.version_id"), nullable=False
+    )
+    action: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
