@@ -18,6 +18,7 @@ export function SecureOtpModal({
 }: Props) {
   const [mobile, setMobile] = useState("");
   const [otp, setOtp] = useState("");
+  const [issuedOtp, setIssuedOtp] = useState<{ maskedMobile: string; code: string } | null>(null);
   const [step, setStep] = useState<"mobile" | "otp">("mobile");
   const [statusMsg, setStatusMsg] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,10 +36,12 @@ export function SecureOtpModal({
         setStatusMsg(res.error.message);
       } else if (res.data) {
         onOtpIssued(res.data.masked_mobile, res.data.simulated_sms_otp);
+        setIssuedOtp({
+          maskedMobile: res.data.masked_mobile,
+          code: res.data.simulated_sms_otp,
+        });
         setStep("otp");
-        setStatusMsg(
-          `OTP issued for ${res.data.masked_mobile} (view in Simulated SMS box).`
-        );
+        setStatusMsg(`OTP issued for ${res.data.masked_mobile}.`);
       }
     } finally {
       setBusy(false);
@@ -57,6 +60,7 @@ export function SecureOtpModal({
       } else if (res.data?.auth_state === "AUTHENTICATED") {
         onVerified();
         setOtp("");
+        setIssuedOtp(null);
         setStep("mobile");
         onClose();
       }
@@ -89,6 +93,15 @@ export function SecureOtpModal({
         <p className="muted">
           Your code is posted directly to the REST API and is never shared with voice, STT, or the AI assistant.
         </p>
+
+        {issuedOtp && step === "otp" && (
+          <div className="sms-box" style={{ marginBottom: 12 }}>
+            <strong>Simulated SMS ({issuedOtp.maskedMobile})</strong>
+            <div>
+              OTP: <code>{issuedOtp.code}</code>
+            </div>
+          </div>
+        )}
 
         {step === "mobile" ? (
           <form className="stack" onSubmit={handleStartAuth}>
