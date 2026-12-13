@@ -59,7 +59,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<ApiEnvelope
       ...(init?.headers ?? {}),
     },
   });
-  return (await resp.json()) as ApiEnvelope<T>;
+  const text = await resp.text();
+  try {
+    return JSON.parse(text) as ApiEnvelope<T>;
+  } catch {
+    return {
+      data: null,
+      error: { code: `HTTP_${resp.status}`, message: text || resp.statusText },
+      correlation_id: "",
+    };
+  }
 }
 
 export function createSession(language: string) {
