@@ -66,6 +66,16 @@ class Settings(BaseSettings):
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
 
+    otel_enabled: bool = False
+    otel_service_name: str = "voice-agent-platform"
+    otel_exporter_otlp_endpoint: str = ""
+    otel_exporter_otlp_headers: str = ""
+    otel_traces_exporter: str = "otlp"
+    otel_metrics_exporter: str = "otlp"
+    otel_metrics_export_interval: int = 15000
+    otel_environment: str = "development"
+    otel_sample_ratio: float = 1.0
+
     audio_sample_rate: int = 16000
     audio_frame_ms: int = 20
     endpoint_silence_ms: int = 600

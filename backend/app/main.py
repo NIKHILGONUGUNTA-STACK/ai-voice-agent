@@ -10,15 +10,16 @@ from app.api.control_plane import router as control_plane_router
 from app.api.sessions import router as sessions_router
 from app.config import Settings, get_settings
 from app.core.packs import PACK_REGISTRY
+from app.observability import (
+    configure_logging,
+    register_observability_middleware,
+    setup_observability,
+    teardown_observability,
+)
 from app.voice.ws import router as voice_ws_router
 
 settings = get_settings()
-structlog.configure(
-    processors=[
-        structlog.processors.TimeStamper(fmt="iso"),
-        structlog.processors.JSONRenderer(),
-    ]
-)
+configure_logging(settings)
 
 
 def validate_production_secrets(cfg: Settings) -> None:
@@ -35,9 +36,10 @@ def validate_production_secrets(cfg: Settings) -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app_instance: FastAPI):
     cfg = get_settings()
     validate_production_secrets(cfg)
+    setup_observability(app_instance, cfg)
     log = structlog.get_logger("startup")
     log.info(
         "providers_configured",
@@ -59,9 +61,11 @@ async def lifespan(_app: FastAPI):
         ),
     )
     yield
+    teardown_observability(app_instance)
 
 
 app = FastAPI(title="Voice Agent API", version="0.1.0", lifespan=lifespan)
+register_observability_middleware(app)
 
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(

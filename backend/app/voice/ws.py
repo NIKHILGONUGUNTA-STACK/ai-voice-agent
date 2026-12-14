@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import uuid
 from collections import deque
 from contextlib import suppress
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+from opentelemetry import trace
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +22,26 @@ from app.audit.writer import AuditEventType, AuditWriter
 from app.config import Settings, get_settings
 from app.db.models import Session as DbSession
 from app.db.session import get_db
+from app.observability import (
+    AGENT_ID,
+    AGENT_VERSION_ID,
+    ERROR_CATEGORY,
+    SESSION_ID,
+    STT_PROVIDER,
+    TENANT_ID,
+    TTS_PROVIDER,
+    bind_obs_context,
+    get_metrics,
+    get_tracer,
+    sanitize_error_category,
+)
+from app.observability.attributes import (
+    STT_AUDIO_BYTES,
+    STT_CONFIDENCE,
+    TTS_FIRST_BYTE_MS,
+    TTS_FORMAT,
+    TTS_STREAMING,
+)
 from app.runtime import build_orchestrator, verify_ws_token
 from app.voice.providers import (
     STTProvider,
@@ -63,6 +85,26 @@ async def voice_websocket(
     await websocket.accept()
     snapshot = await load_snapshot_for_session(db, sess)
     orchestrator = build_orchestrator(db, settings, snapshot=snapshot)
+    tracer = get_tracer("voice_agent.ws")
+    metrics = get_metrics()
+    session_t0 = time.perf_counter()
+    metrics.voice_sessions.add(1, {"channel": "websocket"})
+    session_span = tracer.start_span(
+        "voice.session",
+        attributes={
+            TENANT_ID: sess.tenant_id,
+            SESSION_ID: str(session_id),
+            **({AGENT_ID: sess.agent_id} if sess.agent_id else {}),
+            **({AGENT_VERSION_ID: sess.agent_version_id} if sess.agent_version_id else {}),
+        },
+    )
+    session_ctx_mgr = bind_obs_context(
+        tenant_id=sess.tenant_id,
+        session_id=str(session_id),
+        agent_id=sess.agent_id,
+        agent_version_id=sess.agent_version_id,
+    )
+    session_ctx_mgr.__enter__()
     turn_mgr = TurnManager(session_id=session_id, orchestrator=orchestrator)
     vad = build_vad_provider(settings)
     audio_buf = bytearray()
@@ -94,29 +136,47 @@ async def voice_websocket(
         tts_start = turn_mgr.start_timer()
         first_chunk = True
         first_audio_ms = 0.0
-        try:
-            sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", text.strip()) if s.strip()]
-            if not sentences:
-                sentences = [text]
-            for sentence in sentences:
-                if playback.cancelled:
-                    break
-                async for chunk in tts.synthesize_stream(sentence, language=lang):
+        tts_status = "ok"
+        with tracer.start_as_current_span(
+            "tts.synthesize",
+            attributes={
+                TTS_PROVIDER: settings.tts_provider,
+                TTS_STREAMING: settings.tts_provider.lower() in ("azure", "http"),
+                TTS_FORMAT: "pcm16",
+            },
+        ) as tts_span:
+            try:
+                sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", text.strip()) if s.strip()]
+                if not sentences:
+                    sentences = [text]
+                for sentence in sentences:
                     if playback.cancelled:
                         break
-                    if first_chunk:
-                        first_audio_ms = turn_mgr.elapsed_ms(tts_start)
-                        first_chunk = False
-                    await websocket.send_bytes(chunk)
-                    await asyncio.sleep(0)
-        except asyncio.CancelledError:
-            playback.cancelled = True
-            raise
-        except Exception as exc:  # noqa: BLE001 - never drop WS call on transient TTS error
-            await _send_json({"type": "error", "code": "TTS_ERROR", "message": f"Voice synthesis error: {exc}"})
-        finally:
-            total_ttfa = turn_mgr.elapsed_ms(t_start)
-            await _send_json({"type": "tts.end", "turn_id": turn_id})
+                    async for chunk in tts.synthesize_stream(sentence, language=lang):
+                        if playback.cancelled:
+                            break
+                        if first_chunk:
+                            first_audio_ms = turn_mgr.elapsed_ms(tts_start)
+                            tts_span.set_attribute(TTS_FIRST_BYTE_MS, first_audio_ms)
+                            first_chunk = False
+                        await websocket.send_bytes(chunk)
+                        await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                playback.cancelled = True
+                tts_status = "cancelled"
+                raise
+            except Exception as exc:  # noqa: BLE001 - never drop WS call on transient TTS error
+                tts_status = "error"
+                tts_span.set_status(trace.StatusCode.ERROR)
+                tts_span.set_attribute(ERROR_CATEGORY, sanitize_error_category(exc))
+                await _send_json({"type": "error", "code": "TTS_ERROR", "message": f"Voice synthesis error: {exc}"})
+            finally:
+                tts_dur_s = max(0.0, turn_mgr.elapsed_ms(tts_start) / 1000.0)
+                m_attrs = {"provider": settings.tts_provider, "status": tts_status}
+                metrics.tts_requests.add(1, m_attrs)
+                metrics.tts_duration.record(tts_dur_s, m_attrs)
+                total_ttfa = turn_mgr.elapsed_ms(t_start)
+                await _send_json({"type": "tts.end", "turn_id": turn_id})
             await _send_json({
                 "type": "latency.update",
                 "turn_id": turn_id,
@@ -136,69 +196,84 @@ async def voice_websocket(
             )
 
     async def _process_user_text(user_text: str, lang: str | None, confidence: float, stt_ms: float, t_start: float) -> None:
-        try:
-            async with db_lock:
-                # Refresh session auth_state from DB in case REST OTP verify updated it
-                await db.refresh(sess)
-                turn_id = turn_mgr.next_turn_id()
-                llm_t0 = turn_mgr.start_timer()
-                out = await orchestrator.handle_turn(
-                    sess,
-                    user_text,
-                    language=lang,
-                    confidence=confidence,
-                )
-                llm_ms = turn_mgr.elapsed_ms(llm_t0)
-                await db.commit()
-
-            for te in out.tool_events:
-                await _send_json({
-                    "type": "tool.event",
-                    "name": te["name"],
-                    "tool_class": te.get("class", "read"),
-                    "status": te["status"],
-                    "latency_ms": te.get("latency_ms", 0),
-                })
-            if sess.auth_state != "AUTHENTICATED" and any(
-                te.get("status") == "auth_required" for te in out.tool_events
-            ):
-                await _send_json({"type": "secure_input.request", "kind": "otp"})
-            if out.handoff:
-                await _send_json({
-                    "type": "handoff.created",
-                    "ref": out.handoff["handoff_ref"],
-                    "department": out.handoff["department"],
-                })
-
-            await _send_json({
-                "type": "state.update",
-                "workflow_state": out.workflow_state,
-                "auth_state": sess.auth_state,
-            })
-            if out.workflow_state == "AWAITING_CONFIRMATION":
-                await _send_json({
-                    "type": "confirmation.request",
-                    "text": out.text,
-                    "ttl_s": settings.confirmation_ttl_s,
-                })
-            await _send_json({"type": "agent.text", "turn_id": turn_id, "text": out.text})
-
-            task = asyncio.create_task(
-                _stream_tts(turn_id, out.text, sess.language, t_start, stt_ms, llm_ms)
-            )
-            if turn_mgr.active_playback is not None:
-                turn_mgr.active_playback.task = task
+        turn_t0 = time.perf_counter()
+        turn_status = "ok"
+        with tracer.start_as_current_span(
+            "voice.turn",
+            context=trace.set_span_in_context(session_span),
+            attributes={SESSION_ID: str(session_id), TENANT_ID: sess.tenant_id},
+        ) as turn_span:
             try:
-                await task
+                async with db_lock:
+                    # Refresh session auth_state from DB in case REST OTP verify updated it
+                    await db.refresh(sess)
+                    turn_id = turn_mgr.next_turn_id()
+                    llm_t0 = turn_mgr.start_timer()
+                    out = await orchestrator.handle_turn(
+                        sess,
+                        user_text,
+                        language=lang,
+                        confidence=confidence,
+                    )
+                    llm_ms = turn_mgr.elapsed_ms(llm_t0)
+                    await db.commit()
+
+                for te in out.tool_events:
+                    await _send_json({
+                        "type": "tool.event",
+                        "name": te["name"],
+                        "tool_class": te.get("class", "read"),
+                        "status": te["status"],
+                        "latency_ms": te.get("latency_ms", 0),
+                    })
+                if sess.auth_state != "AUTHENTICATED" and any(
+                    te.get("status") == "auth_required" for te in out.tool_events
+                ):
+                    await _send_json({"type": "secure_input.request", "kind": "otp"})
+                if out.handoff:
+                    await _send_json({
+                        "type": "handoff.created",
+                        "ref": out.handoff["handoff_ref"],
+                        "department": out.handoff["department"],
+                    })
+
+                await _send_json({
+                    "type": "state.update",
+                    "workflow_state": out.workflow_state,
+                    "auth_state": sess.auth_state,
+                })
+                if out.workflow_state == "AWAITING_CONFIRMATION":
+                    await _send_json({
+                        "type": "confirmation.request",
+                        "text": out.text,
+                        "ttl_s": settings.confirmation_ttl_s,
+                    })
+                await _send_json({"type": "agent.text", "turn_id": turn_id, "text": out.text})
+
+                task = asyncio.create_task(
+                    _stream_tts(turn_id, out.text, sess.language, t_start, stt_ms, llm_ms)
+                )
+                if turn_mgr.active_playback is not None:
+                    turn_mgr.active_playback.task = task
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    turn_status = "cancelled"
             except asyncio.CancelledError:
-                pass
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - keep WebSocket alive on turn errors
-            with suppress(Exception):
-                await db.rollback()
-            await _send_json({"type": "error", "code": "TURN_ERROR", "message": f"Turn error: {exc}"})
-            await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
+                turn_status = "cancelled"
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep WebSocket alive on turn errors
+                turn_status = "error"
+                turn_span.set_status(trace.StatusCode.ERROR)
+                turn_span.set_attribute(ERROR_CATEGORY, sanitize_error_category(exc))
+                with suppress(Exception):
+                    await db.rollback()
+                await _send_json({"type": "error", "code": "TURN_ERROR", "message": f"Turn error: {exc}"})
+                await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
+            finally:
+                m_attrs = {"status": turn_status}
+                metrics.voice_turns.add(1, m_attrs)
+                metrics.voice_turn_duration.record(time.perf_counter() - turn_t0, m_attrs)
 
     try:
         while True:
@@ -224,20 +299,38 @@ async def voice_websocket(
                     if len(raw_audio) > 0:
                         t0 = turn_mgr.start_timer()
                         stt_t0 = turn_mgr.start_timer()
-                        try:
-                            res = await asyncio.wait_for(
-                                stt.transcribe(raw_audio, language_hint=sess.language),
-                                timeout=settings.stt_timeout_s,
-                            )
-                        except Exception as exc:  # noqa: BLE001 - report STT failure gracefully without dropping WS
-                            await _send_json({"type": "error", "code": "STT_ERROR", "message": str(exc)})
-                            await _send_json({
-                                "type": "agent.text",
-                                "turn_id": turn_mgr.next_turn_id(),
-                                "text": "I had trouble hearing that clearly. Please speak again or type below.",
-                            })
-                            await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
-                            continue
+                        with tracer.start_as_current_span(
+                            "stt.transcribe",
+                            context=trace.set_span_in_context(session_span),
+                            attributes={STT_PROVIDER: settings.stt_provider, STT_AUDIO_BYTES: len(raw_audio)},
+                        ) as stt_span:
+                            try:
+                                res = await asyncio.wait_for(
+                                    stt.transcribe(raw_audio, language_hint=sess.language),
+                                    timeout=settings.stt_timeout_s,
+                                )
+                                stt_span.set_attribute(STT_CONFIDENCE, float(res.confidence))
+                                metrics.stt_requests.add(1, {"provider": settings.stt_provider, "status": "ok"})
+                                metrics.stt_duration.record(
+                                    turn_mgr.elapsed_ms(stt_t0) / 1000.0,
+                                    {"provider": settings.stt_provider, "status": "ok"},
+                                )
+                            except Exception as exc:  # noqa: BLE001 - report STT failure gracefully without dropping WS
+                                stt_span.set_status(trace.StatusCode.ERROR)
+                                stt_span.set_attribute(ERROR_CATEGORY, sanitize_error_category(exc))
+                                metrics.stt_requests.add(1, {"provider": settings.stt_provider, "status": "error"})
+                                metrics.stt_duration.record(
+                                    turn_mgr.elapsed_ms(stt_t0) / 1000.0,
+                                    {"provider": settings.stt_provider, "status": "error"},
+                                )
+                                await _send_json({"type": "error", "code": "STT_ERROR", "message": str(exc)})
+                                await _send_json({
+                                    "type": "agent.text",
+                                    "turn_id": turn_mgr.next_turn_id(),
+                                    "text": "I had trouble hearing that clearly. Please speak again or type below.",
+                                })
+                                await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
+                                continue
                         stt_ms = turn_mgr.elapsed_ms(stt_t0)
                         if not res.text.strip():
                             await _send_json({"type": "tts.end", "turn_id": turn_mgr.turn_seq})
@@ -305,6 +398,7 @@ async def voice_websocket(
                 elif ev_type == "barge_in":
                     b_turn = int(data.get("turn_id", 0))
                     played_ms = int(data.get("played_ms", 0))
+                    metrics.voice_barge_in.add(1, {"channel": "websocket"})
                     await _cancel_active_turn()
                     async with db_lock:
                         await turn_mgr.handle_barge_in(db, turn_id=b_turn, played_ms=played_ms)
@@ -331,5 +425,11 @@ async def voice_websocket(
     except WebSocketDisconnect:
         await _cancel_active_turn()
     except Exception as exc:  # noqa: BLE001 - log unexpected WS error before closing
+        session_span.set_status(trace.StatusCode.ERROR)
+        session_span.set_attribute(ERROR_CATEGORY, sanitize_error_category(exc))
         await _cancel_active_turn()
         await _send_json({"type": "error", "code": "WS_ERROR", "message": f"Connection error: {exc}"})
+    finally:
+        metrics.voice_session_duration.record(time.perf_counter() - session_t0, {"channel": "websocket"})
+        session_span.end()
+        session_ctx_mgr.__exit__(None, None, None)

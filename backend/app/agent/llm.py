@@ -25,6 +25,9 @@ class LLMResponse:
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
     intent: str = "SMALLTALK"
     raw_content: Any = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    finish_reason: str | None = None
 
 
 class LLMProvider(ABC):
@@ -182,6 +185,15 @@ class GeminiLLMProvider(LLMProvider):
                         ),
                         timeout=self.timeout_s,
                     )
+                    usage = getattr(resp, "usage_metadata", None)
+                    in_tok = getattr(usage, "prompt_token_count", None) if usage else None
+                    out_tok = getattr(usage, "candidates_token_count", None) if usage else None
+                    candidates = getattr(resp, "candidates", None) or []
+                    fin_reason = None
+                    if candidates:
+                        fr = getattr(candidates[0], "finish_reason", None)
+                        if fr is not None:
+                            fin_reason = str(fr)
                     fcs = getattr(resp, "function_calls", None) or []
                     if fcs:
                         calls = [
@@ -191,13 +203,15 @@ class GeminiLLMProvider(LLMProvider):
                             )
                             for fc in fcs
                         ]
-                        candidates = getattr(resp, "candidates", None) or []
                         raw_content = candidates[0].content if candidates else None
                         return LLMResponse(
                             text="",
                             tool_calls=calls,
                             intent=_infer_intent_from_tools(calls),
                             raw_content=raw_content,
+                            input_tokens=int(in_tok) if in_tok is not None else None,
+                            output_tokens=int(out_tok) if out_tok is not None else None,
+                            finish_reason=fin_reason,
                         )
                     text = (getattr(resp, "text", None) or "").strip()
                     if not text:
@@ -207,7 +221,13 @@ class GeminiLLMProvider(LLMProvider):
                             "क्या आप कृपया इसे दोहरा सकते हैं?",
                             "Kya aap kripya yeh dobara bol sakte hain?",
                         )
-                    return LLMResponse(text=text, intent="GENERAL_INFO")
+                    return LLMResponse(
+                        text=text,
+                        intent="GENERAL_INFO",
+                        input_tokens=int(in_tok) if in_tok is not None else None,
+                        output_tokens=int(out_tok) if out_tok is not None else None,
+                        finish_reason=fin_reason,
+                    )
                 except Exception as exc:  # noqa: BLE001 - retry on 429 then fallback
                     last_exc = exc
                     msg = str(exc).upper()

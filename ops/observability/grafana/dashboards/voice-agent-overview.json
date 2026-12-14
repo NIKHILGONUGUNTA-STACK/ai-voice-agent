@@ -1,0 +1,60 @@
+{
+  "title": "Voice Agent Platform - Production Observability",
+  "uid": "voice-agent-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "HTTP Request Rate (req/s)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "targets": [{ "expr": "sum(rate(http_server_requests_total[1m])) by (status)", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "HTTP Latency p95 (s)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket[5m])) by (le))", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Voice Turn Latency p50 / p95 (s)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(voice_turn_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(voice_turn_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95", "refId": "B" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "LLM Latency p95 (s) by Provider",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(llm_request_duration_seconds_bucket[5m])) by (le, provider))", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "title": "STT & TTS Latency p95 (s)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum(rate(stt_transcription_duration_seconds_bucket[5m])) by (le))", "legendFormat": "STT p95", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(tts_synthesis_duration_seconds_bucket[5m])) by (le))", "legendFormat": "TTS p95", "refId": "B" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Tool Executions & Failures",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "targets": [
+        { "expr": "sum(rate(tool_executions_total[1m])) by (tool_name, status)", "refId": "A" },
+        { "expr": "sum(rate(tool_failures_total[1m])) by (tool_name, error_category)", "refId": "B" }
+      ]
+    }
+  ]
+}

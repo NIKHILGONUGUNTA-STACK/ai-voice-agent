@@ -8,12 +8,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import Depends, Header, HTTPException, Request, status
+from opentelemetry import trace
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.db.models import ApiKey, Workspace
 from app.db.session import get_db
+from app.observability import (
+    ORGANIZATION_ID,
+    PRINCIPAL_TYPE,
+    REQUEST_ID,
+    TENANT_ID,
+    WORKSPACE_ID,
+)
+from app.observability.context import update_obs_context
 
 
 @dataclass(frozen=True)
@@ -99,6 +108,22 @@ async def get_tenant_context(
         request_id=req_id,
     )
     await set_pg_tenant_local(db, ctx.tenant_id)
+    span = trace.get_current_span()
+    if span is not None and span.is_recording():
+        span.set_attributes({
+            TENANT_ID: ctx.tenant_id,
+            ORGANIZATION_ID: ctx.org_id,
+            WORKSPACE_ID: ctx.tenant_id,
+            REQUEST_ID: ctx.request_id,
+            PRINCIPAL_TYPE: ctx.principal_type,
+        })
+    update_obs_context(
+        tenant_id=ctx.tenant_id,
+        organization_id=ctx.org_id,
+        workspace_id=ctx.tenant_id,
+        request_id=ctx.request_id,
+        principal_type=ctx.principal_type,
+    )
     return ctx
 
 

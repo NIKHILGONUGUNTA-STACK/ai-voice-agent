@@ -2,17 +2,34 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.writer import AuditEventType, AuditWriter
 from app.bank.service import BankNotFoundError, BankPolicyError, MockBankService
 from app.config_loader import get_message, load_policy_rules
 from app.db.models import Session as DbSession
+from app.observability import (
+    ERROR_CATEGORY,
+    POLICY_DECISION,
+    TOOL_NAME,
+    get_metrics,
+    get_tracer,
+    sanitize_error_category,
+)
+from app.observability.attributes import (
+    POLICY_CONFIRM_REQUIRED,
+    POLICY_CONFIRM_SUPPLIED,
+    POLICY_PERMITTED,
+    POLICY_REJECTION_CATEGORY,
+    TOOL_CONNECTOR,
+)
 from app.policy.registry import TOOLS, ToolClass
 from app.policy.tokens import (
     ConfirmationError,
@@ -93,6 +110,59 @@ class PolicyGateway:
         correlation_id: str | None = None,
     ) -> GatewayResult:
         corr_id = correlation_id or str(uuid.uuid4())
+        tracer = get_tracer("app.policy.gateway")
+        metrics = get_metrics()
+        t0 = time.perf_counter()
+        with tracer.start_as_current_span("policy.evaluate") as span:
+            span.set_attribute(TOOL_NAME, tool)
+            span.set_attribute(POLICY_CONFIRM_SUPPLIED, False)
+            try:
+                res = await self._call_inner(session, tool, args, corr_id=corr_id, span=span, tracer=tracer)
+            except Exception as exc:
+                dur = time.perf_counter() - t0
+                err_cat = sanitize_error_category(exc)
+                span.record_exception(exc)
+                span.set_status(Status(StatusCode.ERROR, err_cat))
+                span.set_attribute(ERROR_CATEGORY, err_cat)
+                span.set_attribute(POLICY_PERMITTED, False)
+                span.set_attribute(POLICY_DECISION, "error")
+                metrics.tool_executions.add(1, {"tool_name": tool, "status": "error"})
+                metrics.tool_failures.add(1, {"tool_name": tool, "error_category": err_cat})
+                metrics.tool_duration.record(dur, {"tool_name": tool})
+                raise
+            dur = time.perf_counter() - t0
+            if res.status == "ok":
+                span.set_attribute(POLICY_DECISION, "allow")
+                span.set_attribute(POLICY_PERMITTED, True)
+                span.set_attribute(POLICY_CONFIRM_REQUIRED, False)
+            elif res.status == "awaiting_confirmation":
+                span.set_attribute(POLICY_DECISION, "require_confirmation")
+                span.set_attribute(POLICY_PERMITTED, True)
+                span.set_attribute(POLICY_CONFIRM_REQUIRED, True)
+            else:
+                # Policy rejection is an expected business outcome, NOT an infra failure.
+                span.set_attribute(POLICY_DECISION, "deny")
+                span.set_attribute(POLICY_PERMITTED, False)
+                span.set_attribute(POLICY_CONFIRM_REQUIRED, False)
+                span.set_attribute(POLICY_REJECTION_CATEGORY, res.error_code or "rejected")
+            metrics.tool_executions.add(1, {"tool_name": tool, "status": res.status})
+            metrics.tool_duration.record(dur, {"tool_name": tool})
+            if res.status == "error":
+                metrics.tool_failures.add(
+                    1, {"tool_name": tool, "error_category": (res.error_code or "rejected").lower()}
+                )
+            return res
+
+    async def _call_inner(
+        self,
+        session: DbSession,
+        tool: str,
+        args: dict[str, Any],
+        *,
+        corr_id: str,
+        span: Any,
+        tracer: Any,
+    ) -> GatewayResult:
         spec = TOOLS.get(tool)
         if spec is None:
             await self.audit.write(
@@ -116,7 +186,10 @@ class PolicyGateway:
                     error_code="SERVICE_UNAVAILABLE",
                     error_message="Public knowledge handler not configured",
                 )
-            data = await self.public_handler(tool, args, session.language)
+            with tracer.start_as_current_span("tool.execute") as tool_span:
+                tool_span.set_attribute(TOOL_NAME, tool)
+                tool_span.set_attribute(TOOL_CONNECTOR, "knowledge")
+                data = await self.public_handler(tool, args, session.language)
             await self.audit.write(
                 session_id=session.session_id,
                 event_type=AuditEventType.TOOL_CALLED,
@@ -134,7 +207,10 @@ class PolicyGateway:
                     error_code="SERVICE_UNAVAILABLE",
                     error_message="Escalation handler not configured",
                 )
-            data = await self.escalation_handler(session, args)
+            with tracer.start_as_current_span("tool.execute") as tool_span:
+                tool_span.set_attribute(TOOL_NAME, tool)
+                tool_span.set_attribute(TOOL_CONNECTOR, "handoff")
+                data = await self.escalation_handler(session, args)
             await self.audit.write(
                 session_id=session.session_id,
                 event_type=AuditEventType.ESCALATED,
@@ -162,7 +238,10 @@ class PolicyGateway:
             )
 
         if spec.tool_class == ToolClass.PERSONAL_READ:
-            return await self._handle_personal_read(session, tool, args, corr_id)
+            with tracer.start_as_current_span("tool.execute") as tool_span:
+                tool_span.set_attribute(TOOL_NAME, tool)
+                tool_span.set_attribute(TOOL_CONNECTOR, "bank")
+                return await self._handle_personal_read(session, tool, args, corr_id)
 
         if spec.tool_class == ToolClass.SENSITIVE_WRITE:
             return await self._prepare_sensitive_write(session, tool, args, corr_id)
@@ -336,83 +415,112 @@ class PolicyGateway:
         correlation_id: str | None = None,
     ) -> GatewayResult:
         corr_id = correlation_id or str(uuid.uuid4())
-        if session.auth_state != "AUTHENTICATED" or not session.customer_id:
-            await self.audit.write(
-                session_id=session.session_id,
-                event_type=AuditEventType.AUTH_VIOLATION_ATTEMPT,
-                actor="policy_gateway",
-                outcome="REJECTED",
-                correlation_id=corr_id,
-                detail={"tool": tool, "stage": "execute_confirmed"},
-            )
-            return GatewayResult(
-                status="error",
-                error_code="UNAUTHENTICATED",
-                error_message="Session is not authenticated.",
-            )
-
-        try:
-            await verify_and_consume_confirmation(
-                self.db,
-                secret=self.hmac_secret,
-                raw_token=raw_token,
-                session_id=session.session_id,
-                tool=tool,
-                args=args,
-                idem_key=idem_key,
-            )
-        except ConfirmationError as exc:
-            await self.audit.write(
-                session_id=session.session_id,
-                event_type=AuditEventType.ACTION_FAILED,
-                actor="policy_gateway",
-                outcome="REJECTED",
-                correlation_id=corr_id,
-                detail={"tool": tool, "error": str(exc)},
-            )
-            return GatewayResult(
-                status="error",
-                error_code="CONFIRMATION_INVALID",
-                error_message=str(exc),
-            )
-
-        await self.audit.write(
-            session_id=session.session_id,
-            event_type=AuditEventType.CONFIRMED,
-            actor="caller",
-            outcome="SUCCESS",
-            correlation_id=corr_id,
-            detail={"tool": tool, "idem_key": idem_key},
-        )
-
-        try:
-            if tool == "block_debit_card":
-                res = await self.bank.block_debit_card(
-                    session.customer_id, args["card_ref"], args["mode"]
+        tracer = get_tracer("app.policy.gateway")
+        metrics = get_metrics()
+        t0 = time.perf_counter()
+        with tracer.start_as_current_span("policy.evaluate") as span:
+            span.set_attribute(TOOL_NAME, tool)
+            span.set_attribute(POLICY_CONFIRM_REQUIRED, True)
+            span.set_attribute(POLICY_CONFIRM_SUPPLIED, True)
+            if session.auth_state != "AUTHENTICATED" or not session.customer_id:
+                span.set_attribute(POLICY_DECISION, "deny")
+                span.set_attribute(POLICY_PERMITTED, False)
+                span.set_attribute(POLICY_REJECTION_CATEGORY, "UNAUTHENTICATED")
+                metrics.tool_executions.add(1, {"tool_name": tool, "status": "error"})
+                metrics.tool_failures.add(1, {"tool_name": tool, "error_category": "unauthenticated"})
+                await self.audit.write(
+                    session_id=session.session_id,
+                    event_type=AuditEventType.AUTH_VIOLATION_ATTEMPT,
+                    actor="policy_gateway",
+                    outcome="REJECTED",
+                    correlation_id=corr_id,
+                    detail={"tool": tool, "stage": "execute_confirmed"},
                 )
-            elif tool == "update_channel_control":
-                res = await self.bank.update_channel_control(
-                    session.customer_id, args["card_ref"], args["channel"], bool(args["enabled"])
+                return GatewayResult(
+                    status="error",
+                    error_code="UNAUTHENTICATED",
+                    error_message="Session is not authenticated.",
                 )
-            else:
-                raise BankPolicyError(f"Unsupported confirmed tool: {tool}")
-        except (BankNotFoundError, BankPolicyError) as exc:
+
+            try:
+                await verify_and_consume_confirmation(
+                    self.db,
+                    secret=self.hmac_secret,
+                    raw_token=raw_token,
+                    session_id=session.session_id,
+                    tool=tool,
+                    args=args,
+                    idem_key=idem_key,
+                )
+            except ConfirmationError as exc:
+                span.set_attribute(POLICY_DECISION, "deny")
+                span.set_attribute(POLICY_PERMITTED, False)
+                span.set_attribute(POLICY_REJECTION_CATEGORY, "CONFIRMATION_INVALID")
+                metrics.tool_executions.add(1, {"tool_name": tool, "status": "error"})
+                metrics.tool_failures.add(1, {"tool_name": tool, "error_category": "confirmation_invalid"})
+                await self.audit.write(
+                    session_id=session.session_id,
+                    event_type=AuditEventType.ACTION_FAILED,
+                    actor="policy_gateway",
+                    outcome="REJECTED",
+                    correlation_id=corr_id,
+                    detail={"tool": tool, "error": str(exc)},
+                )
+                return GatewayResult(
+                    status="error",
+                    error_code="CONFIRMATION_INVALID",
+                    error_message=str(exc),
+                )
+
+            span.set_attribute(POLICY_DECISION, "allow")
+            span.set_attribute(POLICY_PERMITTED, True)
             await self.audit.write(
                 session_id=session.session_id,
-                event_type=AuditEventType.ACTION_FAILED,
+                event_type=AuditEventType.CONFIRMED,
+                actor="caller",
+                outcome="SUCCESS",
+                correlation_id=corr_id,
+                detail={"tool": tool, "idem_key": idem_key},
+            )
+
+            try:
+                with tracer.start_as_current_span("tool.execute") as tool_span:
+                    tool_span.set_attribute(TOOL_NAME, tool)
+                    tool_span.set_attribute(TOOL_CONNECTOR, "bank")
+                    if tool == "block_debit_card":
+                        res = await self.bank.block_debit_card(
+                            session.customer_id, args["card_ref"], args["mode"]
+                        )
+                    elif tool == "update_channel_control":
+                        res = await self.bank.update_channel_control(
+                            session.customer_id, args["card_ref"], args["channel"], bool(args["enabled"])
+                        )
+                    else:
+                        raise BankPolicyError(f"Unsupported confirmed tool: {tool}")
+            except (BankNotFoundError, BankPolicyError) as exc:
+                dur = time.perf_counter() - t0
+                metrics.tool_executions.add(1, {"tool_name": tool, "status": "error"})
+                metrics.tool_failures.add(1, {"tool_name": tool, "error_category": "bank_error"})
+                metrics.tool_duration.record(dur, {"tool_name": tool})
+                await self.audit.write(
+                    session_id=session.session_id,
+                    event_type=AuditEventType.ACTION_FAILED,
+                    actor="mock_bank",
+                    outcome="FAILED",
+                    correlation_id=corr_id,
+                    detail={"tool": tool, "error": str(exc)},
+                )
+                return GatewayResult(status="error", error_code="BANK_ERROR", error_message=str(exc))
+
+            dur = time.perf_counter() - t0
+            metrics.tool_executions.add(1, {"tool_name": tool, "status": "ok"})
+            metrics.tool_duration.record(dur, {"tool_name": tool})
+            await self.audit.write(
+                session_id=session.session_id,
+                event_type=AuditEventType.ACTION_EXECUTED,
                 actor="mock_bank",
-                outcome="FAILED",
+                outcome="SUCCESS",
                 correlation_id=corr_id,
-                detail={"tool": tool, "error": str(exc)},
+                detail={"tool": tool, "card_ref": args.get("card_ref"), "idem_key": idem_key},
             )
-            return GatewayResult(status="error", error_code="BANK_ERROR", error_message=str(exc))
-
-        await self.audit.write(
-            session_id=session.session_id,
-            event_type=AuditEventType.ACTION_EXECUTED,
-            actor="mock_bank",
-            outcome="SUCCESS",
-            correlation_id=corr_id,
-            detail={"tool": tool, "card_ref": args.get("card_ref"), "idem_key": idem_key},
-        )
-        return GatewayResult(status="ok", data=res.model_dump(mode="json"))
+            return GatewayResult(status="ok", data=res.model_dump(mode="json"))

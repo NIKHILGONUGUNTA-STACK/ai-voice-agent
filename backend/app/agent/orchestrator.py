@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from opentelemetry.trace import Status, StatusCode
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.confirmation import ConfirmationVerdict, classify_confirmation
@@ -19,6 +20,27 @@ from app.audit.writer import AuditEventType, AuditWriter
 from app.config_loader import get_message
 from app.db.models import Session as DbSession
 from app.db.models import Turn
+from app.observability import (
+    AGENT_ID,
+    AGENT_VERSION_ID,
+    ERROR_CATEGORY,
+    LLM_MODEL,
+    LLM_PROVIDER,
+    SESSION_ID,
+    TENANT_ID,
+    get_metrics,
+    get_tracer,
+    sanitize_error_category,
+    update_obs_context,
+)
+from app.observability.attributes import (
+    LLM_FINISH_REASON,
+    LLM_INPUT_TOKENS,
+    LLM_OUTPUT_TOKENS,
+    ORCHESTRATOR_MODEL_CALLS,
+    ORCHESTRATOR_OUTCOME,
+    ORCHESTRATOR_TOOL_CALLS,
+)
 from app.policy.gateway import PolicyGateway
 from app.policy.masking import redact_digits
 from app.policy.registry import TOOLS, llm_declarations
@@ -82,6 +104,51 @@ class Orchestrator:
         correlation_id: str | None = None,
     ) -> TurnOutput:
         corr_id = correlation_id or str(uuid.uuid4())
+        tracer = get_tracer("app.agent.orchestrator")
+        metrics = get_metrics()
+        agent_id_str = str(session.agent_id) if getattr(session, "agent_id", None) else None
+        agent_ver_str = (
+            str(session.agent_version_id) if getattr(session, "agent_version_id", None) else None
+        )
+        tenant_id_str = str(session.tenant_id) if getattr(session, "tenant_id", None) else None
+        session_id_str = str(session.session_id)
+        update_obs_context(
+            session_id=session_id_str,
+            tenant_id=tenant_id_str,
+            agent_id=agent_id_str,
+            agent_version_id=agent_ver_str,
+        )
+        with tracer.start_as_current_span("agent.orchestrate") as orch_span:
+            orch_span.set_attribute(SESSION_ID, session_id_str)
+            if tenant_id_str:
+                orch_span.set_attribute(TENANT_ID, tenant_id_str)
+            if agent_id_str:
+                orch_span.set_attribute(AGENT_ID, agent_id_str)
+            if agent_ver_str:
+                orch_span.set_attribute(AGENT_VERSION_ID, agent_ver_str)
+            return await self._handle_turn_inner(
+                session,
+                user_text,
+                language=language,
+                confidence=confidence,
+                corr_id=corr_id,
+                orch_span=orch_span,
+                tracer=tracer,
+                metrics=metrics,
+            )
+
+    async def _handle_turn_inner(
+        self,
+        session: DbSession,
+        user_text: str,
+        *,
+        language: str | None,
+        confidence: float,
+        corr_id: str,
+        orch_span: Any,
+        tracer: Any,
+        metrics: Any,
+    ) -> TurnOutput:
         low_input = user_text.lower()
         requested_lang: str | None = None
         if any(p in low_input for p in ("hindi mein", "in hindi", "speak hindi", "हिंदी में")):
@@ -250,16 +317,65 @@ class Orchestrator:
             if self.allowed_tools is not None:
                 decls = [d for d in decls if d["name"] in self.allowed_tools]
 
+            model_calls = 0
+            tool_calls_count = 0
             try:
                 for _step in range(4):
-                    llm_resp = await self.llm.generate(
-                        system_prompt=sys_prompt,
-                        history=ctx.history,
-                        tools=decls,
-                        tool_results=tool_results or None,
-                        focus=ctx.focus,
-                        language=lang,
-                    )
+                    llm_t0 = time.perf_counter()
+                    provider_name = type(self.llm).__name__
+                    model_name = getattr(self.llm, "model", "unknown")
+                    with tracer.start_as_current_span("llm.generate") as llm_span:
+                        llm_span.set_attribute(LLM_PROVIDER, provider_name)
+                        llm_span.set_attribute(LLM_MODEL, str(model_name))
+                        llm_span.set_attribute("llm.operation", "generate")
+                        llm_span.set_attribute("llm.step", _step)
+                        try:
+                            llm_resp = await self.llm.generate(
+                                system_prompt=sys_prompt,
+                                history=ctx.history,
+                                tools=decls,
+                                tool_results=tool_results or None,
+                                focus=ctx.focus,
+                                language=lang,
+                            )
+                            model_calls += 1
+                            in_tok = getattr(llm_resp, "input_tokens", None)
+                            out_tok = getattr(llm_resp, "output_tokens", None)
+                            fin_reason = getattr(llm_resp, "finish_reason", None)
+                            if in_tok is not None:
+                                llm_span.set_attribute(LLM_INPUT_TOKENS, int(in_tok))
+                                metrics.llm_tokens.add(
+                                    int(in_tok),
+                                    {"provider": provider_name, "model": str(model_name), "token_type": "input"},
+                                )
+                            if out_tok is not None:
+                                llm_span.set_attribute(LLM_OUTPUT_TOKENS, int(out_tok))
+                                metrics.llm_tokens.add(
+                                    int(out_tok),
+                                    {"provider": provider_name, "model": str(model_name), "token_type": "output"},
+                                )
+                            if fin_reason:
+                                llm_span.set_attribute(LLM_FINISH_REASON, str(fin_reason))
+                            llm_dur = time.perf_counter() - llm_t0
+                            metrics.llm_requests.add(
+                                1, {"provider": provider_name, "model": str(model_name), "status": "ok"}
+                            )
+                            metrics.llm_duration.record(
+                                llm_dur, {"provider": provider_name, "model": str(model_name)}
+                            )
+                        except Exception as llm_exc:
+                            llm_dur = time.perf_counter() - llm_t0
+                            err_cat = sanitize_error_category(llm_exc)
+                            llm_span.record_exception(llm_exc)
+                            llm_span.set_status(Status(StatusCode.ERROR, err_cat))
+                            llm_span.set_attribute(ERROR_CATEGORY, err_cat)
+                            metrics.llm_requests.add(
+                                1, {"provider": provider_name, "model": str(model_name), "status": "error"}
+                            )
+                            metrics.llm_duration.record(
+                                llm_dur, {"provider": provider_name, "model": str(model_name)}
+                            )
+                            raise
                     if llm_resp.intent and (_step == 0 or llm_resp.tool_calls):
                         intent = llm_resp.intent
                     low_q = redacted_user.lower()
@@ -308,6 +424,7 @@ class Orchestrator:
 
                     awaiting_confirm = False
                     for tc in llm_resp.tool_calls:
+                        tool_calls_count += 1
                         t_tool = time.perf_counter()
                         if self.allowed_tools is not None and tc.name not in self.allowed_tools:
                             tool_events.append({
@@ -378,9 +495,14 @@ class Orchestrator:
                 else:
                     if not reply_text:
                         reply_text = get_message(lang, "service_fallback")
-            except Exception:  # noqa: BLE001 - fail safe to human handoff offer on provider outage
+            except Exception as exc:  # noqa: BLE001 - fail safe to human handoff offer on provider outage
+                orch_span.set_attribute(ERROR_CATEGORY, sanitize_error_category(exc))
                 reply_text = get_message(lang, "service_fallback")
                 intent = "SERVICE_FALLBACK"
+
+            orch_span.set_attribute(ORCHESTRATOR_MODEL_CALLS, model_calls)
+            orch_span.set_attribute(ORCHESTRATOR_TOOL_CALLS, tool_calls_count)
+            orch_span.set_attribute(ORCHESTRATOR_OUTCOME, intent)
 
             await self.audit.write(
                 session_id=session.session_id,
