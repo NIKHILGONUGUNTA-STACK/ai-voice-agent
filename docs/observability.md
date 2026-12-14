@@ -114,8 +114,8 @@ $env:OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4317"
 .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8002
 
 # 3. Open UIs
-# Grafana:    http://localhost:3000 (admin / admin)
-# Prometheus: http://localhost:9090
+# Grafana:    http://localhost:3300 (admin / admin)
+# Prometheus: http://localhost:9091
 # Tempo:      http://localhost:3200
 ```
 
