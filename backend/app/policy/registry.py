@@ -144,14 +144,73 @@ TOOLS: dict[str, ToolSpec] = {
     ),
 }
 
+PACK_TOOLS: dict[str, ToolSpec] = {
+    "helpdesk_lookup_tickets": ToolSpec(
+        name="helpdesk_lookup_tickets",
+        tool_class=ToolClass.PERSONAL_READ,
+        description="Look up recent support tickets for the verified caller in Freshdesk.",
+        parameters={
+            "type": "object",
+            "properties": {"email": {"type": "string"}},
+            "required": [],
+        },
+    ),
+    "helpdesk_get_ticket": ToolSpec(
+        name="helpdesk_get_ticket",
+        tool_class=ToolClass.PERSONAL_READ,
+        description="Fetch status and summary for a specific support ticket ID.",
+        parameters={
+            "type": "object",
+            "properties": {"ticket_id": {"type": "integer"}},
+            "required": ["ticket_id"],
+        },
+    ),
+    "helpdesk_create_ticket": ToolSpec(
+        name="helpdesk_create_ticket",
+        tool_class=ToolClass.SENSITIVE_WRITE,
+        description="Create a new support ticket in Freshdesk (requires caller confirmation).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string"},
+                "description": {"type": "string"},
+                "email": {"type": "string"},
+                "priority": {"type": "integer", "minimum": 1, "maximum": 4, "default": 2},
+            },
+            "required": ["subject", "description"],
+        },
+    ),
+    "helpdesk_add_call_note": ToolSpec(
+        name="helpdesk_add_call_note",
+        tool_class=ToolClass.SENSITIVE_WRITE,
+        description="Append a call summary note to an existing Freshdesk ticket (requires confirmation).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "ticket_id": {"type": "integer"},
+                "body": {"type": "string"},
+                "private": {"type": "boolean", "default": True},
+            },
+            "required": ["ticket_id", "body"],
+        },
+    ),
+}
 
-def llm_declarations() -> list[dict[str, Any]]:
+
+def get_tool_spec(name: str) -> ToolSpec | None:
+    return TOOLS.get(name) or PACK_TOOLS.get(name)
+
+
+def llm_declarations(*, include_pack_tools: bool = False) -> list[dict[str, Any]]:
     """Return tool schemas safe to expose to the LLM (no customer_id, token, or idem_key)."""
+    specs = list(TOOLS.values())
+    if include_pack_tools:
+        specs.extend(PACK_TOOLS.values())
     return [
         {
             "name": spec.name,
             "description": spec.description,
             "parameters": spec.parameters,
         }
-        for spec in TOOLS.values()
+        for spec in specs
     ]

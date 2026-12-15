@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.writer import AuditEventType, AuditWriter
 from app.bank.service import BankNotFoundError, BankPolicyError, MockBankService
 from app.config_loader import get_message, load_policy_rules
+from app.core.connector import BaseConnector, ConnectorError
 from app.db.models import Session as DbSession
 from app.observability import (
     ERROR_CATEGORY,
@@ -30,7 +31,8 @@ from app.observability.attributes import (
     POLICY_REJECTION_CATEGORY,
     TOOL_CONNECTOR,
 )
-from app.policy.registry import TOOLS, ToolClass
+from app.packs.helpdesk.pack import HelpdeskConnector
+from app.policy.registry import ToolClass, get_tool_spec
 from app.policy.tokens import (
     ConfirmationError,
     issue_confirmation,
@@ -76,6 +78,13 @@ def render_readback(tool: str, args: dict[str, Any], last4: str, lang: str) -> s
             action=action_label,
         )
 
+    if tool == "helpdesk_create_ticket":
+        subj = str(args.get("subject", "Support request"))
+        return f"Please confirm: should I create a support ticket titled '{subj}'?"
+    if tool == "helpdesk_add_call_note":
+        tid = args.get("ticket_id", "")
+        return f"Please confirm: should I add this call summary note to ticket #{tid}?"
+
     raise GatewayError("INVALID_TOOL", f"No readback template for {tool}")
 
 
@@ -92,6 +101,7 @@ class PolicyGateway:
         confirmation_ttl_s: int = 120,
         public_handler: PublicHandler | None = None,
         escalation_handler: EscalationHandler | None = None,
+        helpdesk_connector: BaseConnector | None = None,
     ) -> None:
         self.db = db
         self.bank = MockBankService(db)
@@ -100,6 +110,7 @@ class PolicyGateway:
         self.confirmation_ttl_s = confirmation_ttl_s
         self.public_handler = public_handler
         self.escalation_handler = escalation_handler
+        self.helpdesk = helpdesk_connector or HelpdeskConnector(db)
 
     async def call(
         self,
@@ -163,7 +174,7 @@ class PolicyGateway:
         span: Any,
         tracer: Any,
     ) -> GatewayResult:
-        spec = TOOLS.get(tool)
+        spec = get_tool_spec(tool)
         if spec is None:
             await self.audit.write(
                 session_id=session.session_id,
@@ -287,6 +298,8 @@ class PolicyGateway:
                     dc.model_dump(mode="json")
                     for dc in await self.bank.get_debit_card_status(cid, card_ref)
                 ]
+            elif tool in ("helpdesk_lookup_tickets", "helpdesk_get_ticket"):
+                data = await self.helpdesk.execute(tool, customer_id=cid, args=args)
             else:
                 return GatewayResult(status="error", error_code="UNKNOWN_TOOL", error_message=tool)
         except BankNotFoundError as exc:
@@ -299,6 +312,16 @@ class PolicyGateway:
                 detail={"tool": tool, "error": str(exc)},
             )
             return GatewayResult(status="error", error_code="NOT_FOUND", error_message=str(exc))
+        except ConnectorError as exc:
+            await self.audit.write(
+                session_id=session.session_id,
+                event_type=AuditEventType.ACTION_FAILED,
+                actor="helpdesk_connector",
+                outcome="FAILED",
+                correlation_id=corr_id,
+                detail={"tool": tool, "error": str(exc)},
+            )
+            return GatewayResult(status="error", error_code="CONNECTOR_ERROR", error_message=str(exc))
 
         await self.audit.write(
             session_id=session.session_id,
@@ -319,6 +342,44 @@ class PolicyGateway:
     ) -> GatewayResult:
         cid = session.customer_id
         assert cid is not None
+
+        if tool in ("helpdesk_create_ticket", "helpdesk_add_call_note"):
+            if tool == "helpdesk_create_ticket" and (not args.get("subject") or not args.get("description")):
+                return GatewayResult(
+                    status="error",
+                    error_code="MISSING_ARG",
+                    error_message="subject and description are required",
+                )
+            if tool == "helpdesk_add_call_note" and (not args.get("ticket_id") or not args.get("body")):
+                return GatewayResult(
+                    status="error",
+                    error_code="MISSING_ARG",
+                    error_message="ticket_id and body are required",
+                )
+            raw_token, record = await issue_confirmation(
+                self.db,
+                secret=self.hmac_secret,
+                session_id=session.session_id,
+                tool=tool,
+                args=args,
+                ttl_seconds=self.confirmation_ttl_s,
+            )
+            readback = render_readback(tool, args, "", session.language)
+            await self.audit.write(
+                session_id=session.session_id,
+                event_type=AuditEventType.CONFIRMATION_REQUESTED,
+                actor="policy_gateway",
+                outcome="PENDING",
+                correlation_id=corr_id,
+                detail={"tool": tool, "idem_key": record.idem_key},
+            )
+            return GatewayResult(
+                status="awaiting_confirmation",
+                confirmation_token=raw_token,
+                idem_key=record.idem_key,
+                readback_text=readback,
+            )
+
         card_ref = args.get("card_ref")
         if not card_ref:
             return GatewayResult(
@@ -486,18 +547,28 @@ class PolicyGateway:
             try:
                 with tracer.start_as_current_span("tool.execute") as tool_span:
                     tool_span.set_attribute(TOOL_NAME, tool)
-                    tool_span.set_attribute(TOOL_CONNECTOR, "bank")
-                    if tool == "block_debit_card":
-                        res = await self.bank.block_debit_card(
-                            session.customer_id, args["card_ref"], args["mode"]
-                        )
-                    elif tool == "update_channel_control":
-                        res = await self.bank.update_channel_control(
-                            session.customer_id, args["card_ref"], args["channel"], bool(args["enabled"])
+                    if tool in ("helpdesk_create_ticket", "helpdesk_add_call_note"):
+                        tool_span.set_attribute(TOOL_CONNECTOR, "helpdesk")
+                        res_data = await self.helpdesk.execute(
+                            tool,
+                            customer_id=session.customer_id,
+                            args=args,
+                            idempotency_key=idem_key,
                         )
                     else:
-                        raise BankPolicyError(f"Unsupported confirmed tool: {tool}")
-            except (BankNotFoundError, BankPolicyError) as exc:
+                        tool_span.set_attribute(TOOL_CONNECTOR, "bank")
+                        if tool == "block_debit_card":
+                            res_obj = await self.bank.block_debit_card(
+                                session.customer_id, args["card_ref"], args["mode"]
+                            )
+                        elif tool == "update_channel_control":
+                            res_obj = await self.bank.update_channel_control(
+                                session.customer_id, args["card_ref"], args["channel"], bool(args["enabled"])
+                            )
+                        else:
+                            raise BankPolicyError(f"Unsupported confirmed tool: {tool}")
+                        res_data = res_obj.model_dump(mode="json")
+            except (BankNotFoundError, BankPolicyError, ConnectorError) as exc:
                 dur = time.perf_counter() - t0
                 metrics.tool_executions.add(1, {"tool_name": tool, "status": "error"})
                 metrics.tool_failures.add(1, {"tool_name": tool, "error_category": "bank_error"})
@@ -523,4 +594,4 @@ class PolicyGateway:
                 correlation_id=corr_id,
                 detail={"tool": tool, "card_ref": args.get("card_ref"), "idem_key": idem_key},
             )
-            return GatewayResult(status="ok", data=res.model_dump(mode="json"))
+            return GatewayResult(status="ok", data=res_data)

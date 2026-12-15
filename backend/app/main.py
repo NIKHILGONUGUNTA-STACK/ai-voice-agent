@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import app.packs.banking
+import app.packs.helpdesk
 from app.api.analytics import router as analytics_router
 from app.api.control_plane import router as control_plane_router
 from app.api.sessions import router as sessions_router

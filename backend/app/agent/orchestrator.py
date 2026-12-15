@@ -44,7 +44,7 @@ from app.observability.attributes import (
 )
 from app.policy.gateway import PolicyGateway
 from app.policy.masking import redact_digits
-from app.policy.registry import TOOLS, llm_declarations
+from app.policy.registry import get_tool_spec, llm_declarations
 
 
 @dataclass
@@ -321,7 +321,7 @@ class Orchestrator:
             intent = "GENERAL_INFO"
             reply_text = ""
 
-            decls = llm_declarations()
+            decls = llm_declarations(include_pack_tools=self.allowed_tools is not None)
             if self.allowed_tools is not None:
                 decls = [d for d in decls if d["name"] in self.allowed_tools]
 
@@ -493,7 +493,7 @@ class Orchestrator:
                             session, tc.name, tc.arguments, correlation_id=corr_id
                         )
                         tool_lat = round((time.perf_counter() - t_tool) * 1000.0, 1)
-                        spec = TOOLS.get(tc.name)
+                        spec = get_tool_spec(tc.name)
                         tool_events.append({
                             "name": tc.name,
                             "class": str(spec.tool_class) if spec else "unknown",
