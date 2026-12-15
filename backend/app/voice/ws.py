@@ -10,6 +10,7 @@ import uuid
 from collections import deque
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from opentelemetry import trace
@@ -112,6 +113,36 @@ async def voice_websocket(
     speech_active = False
     active_turn_task: asyncio.Task[None] | None = None
     db_lock = asyncio.Lock()
+    stt_audio_q: asyncio.Queue[bytes | None] | None = None
+    stt_stream_task: asyncio.Task[Any] | None = None
+    stt_stream_t0: float = 0.0
+
+    async def _consume_stt_stream(q: asyncio.Queue[bytes | None], lang_hint: str, started_at: float) -> tuple[Any, float | None]:
+        from app.voice.providers import STTResult
+
+        async def _iter_chunks():
+            while True:
+                item = await q.get()
+                if item is None:
+                    break
+                yield item
+
+        final_parts: list[str] = []
+        last_lang = lang_hint if lang_hint != "auto" else "en"
+        last_conf = 0.9
+        first_partial_ms: float | None = None
+        async for pev in stt.transcribe_stream(_iter_chunks(), language_hint=lang_hint):
+            if first_partial_ms is None:
+                first_partial_ms = turn_mgr.elapsed_ms(started_at)
+            if pev.language and pev.language != "auto":
+                last_lang = pev.language
+            if pev.is_final:
+                if pev.text:
+                    final_parts.append(pev.text)
+                last_conf = pev.confidence or last_conf
+            else:
+                await _send_json({"type": "transcript.partial", "text": pev.text, "lang": last_lang})
+        return STTResult(text=" ".join(final_parts).strip(), language=last_lang, confidence=last_conf), first_partial_ms
 
     async def _send_json(payload: dict) -> None:
         with suppress(Exception):
@@ -141,7 +172,7 @@ async def voice_websocket(
             "tts.synthesize",
             attributes={
                 TTS_PROVIDER: settings.tts_provider,
-                TTS_STREAMING: settings.tts_provider.lower() in ("azure", "http"),
+                TTS_STREAMING: bool(getattr(tts, "supports_streaming", False)),
                 TTS_FORMAT: "pcm16",
             },
         ) as tts_span:
@@ -195,6 +226,85 @@ async def voice_websocket(
                 )
             )
 
+    async def _stream_tts_queue(
+        turn_id: int,
+        sentence_queue: asyncio.Queue[str | None],
+        lang_getter: Any,
+        t_start: float,
+        stt_ms: float,
+        llm_timing: dict[str, float],
+    ) -> None:
+        playback = ActivePlayback(turn_id=turn_id, full_text="")
+        turn_mgr.active_playback = playback
+        await _send_json({
+            "type": "tts.start",
+            "turn_id": turn_id,
+            "sample_rate": settings.audio_sample_rate,
+        })
+        tts_start = turn_mgr.start_timer()
+        first_chunk = True
+        first_audio_ms = 0.0
+        tts_status = "ok"
+        with tracer.start_as_current_span(
+            "tts.synthesize",
+            attributes={
+                TTS_PROVIDER: settings.tts_provider,
+                TTS_STREAMING: bool(getattr(tts, "supports_streaming", False)),
+                TTS_FORMAT: "pcm16",
+            },
+        ) as tts_span:
+            try:
+                while True:
+                    sentence = await sentence_queue.get()
+                    if sentence is None or playback.cancelled:
+                        break
+                    playback.full_text = f"{playback.full_text} {sentence}".strip()
+                    async for chunk in tts.synthesize_stream(sentence, language=lang_getter()):
+                        if playback.cancelled:
+                            break
+                        if first_chunk:
+                            first_audio_ms = turn_mgr.elapsed_ms(tts_start)
+                            tts_span.set_attribute(TTS_FIRST_BYTE_MS, first_audio_ms)
+                            first_chunk = False
+                        await websocket.send_bytes(chunk)
+                        await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                playback.cancelled = True
+                tts_status = "cancelled"
+                raise
+            except Exception as exc:  # noqa: BLE001 - never drop WS call on transient TTS error
+                tts_status = "error"
+                tts_span.set_status(trace.StatusCode.ERROR)
+                tts_span.set_attribute(ERROR_CATEGORY, sanitize_error_category(exc))
+                await _send_json({"type": "error", "code": "TTS_ERROR", "message": f"Voice synthesis error: {exc}"})
+            finally:
+                tts_dur_s = max(0.0, turn_mgr.elapsed_ms(tts_start) / 1000.0)
+                m_attrs = {"provider": settings.tts_provider, "status": tts_status}
+                metrics.tts_requests.add(1, m_attrs)
+                metrics.tts_duration.record(tts_dur_s, m_attrs)
+                total_ttfa = turn_mgr.elapsed_ms(t_start)
+                await _send_json({"type": "tts.end", "turn_id": turn_id})
+            llm_ms = llm_timing.get("llm_ms", 0.0)
+            llm_ttft_ms = llm_timing.get("llm_ttft_ms", 0.0)
+            await _send_json({
+                "type": "latency.update",
+                "turn_id": turn_id,
+                "stt_ms": stt_ms,
+                "llm_ttft_ms": llm_ttft_ms,
+                "llm_ms": llm_ms,
+                "tts_first_audio_ms": first_audio_ms,
+                "total_ttfa_ms": total_ttfa,
+            })
+            turn_mgr.latencies.append(
+                TurnLatency(
+                    turn_id=turn_id,
+                    stt_ms=stt_ms,
+                    llm_ms=llm_ms,
+                    tts_first_audio_ms=first_audio_ms,
+                    total_ttfa_ms=total_ttfa,
+                )
+            )
+
     async def _process_user_text(user_text: str, lang: str | None, confidence: float, stt_ms: float, t_start: float) -> None:
         turn_t0 = time.perf_counter()
         turn_status = "ok"
@@ -203,19 +313,37 @@ async def voice_websocket(
             context=trace.set_span_in_context(session_span),
             attributes={SESSION_ID: str(session_id), TENANT_ID: sess.tenant_id},
         ) as turn_span:
+            tts_task: asyncio.Task[None] | None = None
+            sentence_queue: asyncio.Queue[str | None] = asyncio.Queue()
+            llm_timing: dict[str, float] = {"llm_ms": 0.0, "llm_ttft_ms": 0.0}
             try:
+                turn_id = turn_mgr.next_turn_id()
+                tts_task = asyncio.create_task(
+                    _stream_tts_queue(
+                        turn_id,
+                        sentence_queue,
+                        lambda: sess.language,
+                        t_start,
+                        stt_ms,
+                        llm_timing,
+                    )
+                )
+                if turn_mgr.active_playback is not None:
+                    turn_mgr.active_playback.task = tts_task
+
                 async with db_lock:
                     # Refresh session auth_state from DB in case REST OTP verify updated it
                     await db.refresh(sess)
-                    turn_id = turn_mgr.next_turn_id()
                     llm_t0 = turn_mgr.start_timer()
                     out = await orchestrator.handle_turn(
                         sess,
                         user_text,
                         language=lang,
                         confidence=confidence,
+                        on_sentence=sentence_queue.put,
                     )
-                    llm_ms = turn_mgr.elapsed_ms(llm_t0)
+                    llm_timing["llm_ms"] = turn_mgr.elapsed_ms(llm_t0)
+                    llm_timing["llm_ttft_ms"] = out.llm_ttft_ms
                     await db.commit()
 
                 for te in out.tool_events:
@@ -250,22 +378,25 @@ async def voice_websocket(
                     })
                 await _send_json({"type": "agent.text", "turn_id": turn_id, "text": out.text})
 
-                task = asyncio.create_task(
-                    _stream_tts(turn_id, out.text, sess.language, t_start, stt_ms, llm_ms)
-                )
-                if turn_mgr.active_playback is not None:
-                    turn_mgr.active_playback.task = task
+                if out.streamed_sentences == 0 and out.text:
+                    await sentence_queue.put(out.text)
+                await sentence_queue.put(None)
+
                 try:
-                    await task
+                    await tts_task
                 except asyncio.CancelledError:
                     turn_status = "cancelled"
             except asyncio.CancelledError:
                 turn_status = "cancelled"
+                if tts_task is not None and not tts_task.done():
+                    tts_task.cancel()
                 raise
             except Exception as exc:  # noqa: BLE001 - keep WebSocket alive on turn errors
                 turn_status = "error"
                 turn_span.set_status(trace.StatusCode.ERROR)
                 turn_span.set_attribute(ERROR_CATEGORY, sanitize_error_category(exc))
+                if tts_task is not None and not tts_task.done():
+                    tts_task.cancel()
                 with suppress(Exception):
                     await db.rollback()
                 await _send_json({"type": "error", "code": "TURN_ERROR", "message": f"Turn error: {exc}"})
@@ -287,15 +418,35 @@ async def voice_websocket(
                 if ev.in_speech:
                     if not speech_active:
                         speech_active = True
-                        for pr in pre_roll:
-                            audio_buf.extend(pr)
-                        pre_roll.clear()
+                        if getattr(stt, "supports_streaming", False):
+                            stt_stream_t0 = turn_mgr.start_timer()
+                            stt_audio_q = asyncio.Queue()
+                            for pr in pre_roll:
+                                audio_buf.extend(pr)
+                                stt_audio_q.put_nowait(pr)
+                            pre_roll.clear()
+                            stt_stream_task = asyncio.create_task(
+                                _consume_stt_stream(stt_audio_q, sess.language, stt_stream_t0)
+                            )
+                        else:
+                            for pr in pre_roll:
+                                audio_buf.extend(pr)
+                            pre_roll.clear()
                     audio_buf.extend(frame)
+                    if stt_audio_q is not None:
+                        stt_audio_q.put_nowait(frame)
                 elif ev.speech_ended:
                     audio_buf.extend(frame)
                     speech_active = False
                     raw_audio = bytes(audio_buf)
                     audio_buf.clear()
+                    active_q = stt_audio_q
+                    active_stt_task = stt_stream_task
+                    stt_audio_q = None
+                    stt_stream_task = None
+                    if active_q is not None:
+                        active_q.put_nowait(frame)
+                        active_q.put_nowait(None)
                     if len(raw_audio) > 0:
                         t0 = turn_mgr.start_timer()
                         stt_t0 = turn_mgr.start_timer()
@@ -305,10 +456,18 @@ async def voice_websocket(
                             attributes={STT_PROVIDER: settings.stt_provider, STT_AUDIO_BYTES: len(raw_audio)},
                         ) as stt_span:
                             try:
-                                res = await asyncio.wait_for(
-                                    stt.transcribe(raw_audio, language_hint=sess.language),
-                                    timeout=settings.stt_timeout_s,
-                                )
+                                if active_stt_task is not None:
+                                    res, first_partial_ms = await asyncio.wait_for(
+                                        active_stt_task,
+                                        timeout=settings.stt_timeout_s,
+                                    )
+                                    if first_partial_ms is not None:
+                                        stt_span.set_attribute("stt.first_partial_ms", first_partial_ms)
+                                else:
+                                    res = await asyncio.wait_for(
+                                        stt.transcribe(raw_audio, language_hint=sess.language),
+                                        timeout=settings.stt_timeout_s,
+                                    )
                                 stt_span.set_attribute(STT_CONFIDENCE, float(res.confidence))
                                 metrics.stt_requests.add(1, {"provider": settings.stt_provider, "status": "ok"})
                                 metrics.stt_duration.record(

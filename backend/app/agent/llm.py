@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,6 +44,29 @@ class LLMProvider(ABC):
         language: str = "en",
     ) -> LLMResponse:
         """Generate either tool calls or a short spoken response."""
+
+    async def generate_stream(
+        self,
+        *,
+        system_prompt: str,
+        history: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_results: list[dict[str, Any]] | None = None,
+        focus: dict[str, Any] | None = None,
+        language: str = "en",
+    ) -> AsyncIterator[str | LLMResponse]:
+        """Yield text deltas when streaming is supported, ending with the final LLMResponse."""
+        resp = await self.generate(
+            system_prompt=system_prompt,
+            history=history,
+            tools=tools,
+            tool_results=tool_results,
+            focus=focus,
+            language=language,
+        )
+        if resp.text:
+            yield resp.text
+        yield resp
 
 
 def _lang_reply(lang: str, en: str, hi: str, hinglish: str) -> str:
@@ -235,6 +259,114 @@ class GeminiLLMProvider(LLMProvider):
                         await asyncio.sleep(2.0)
                         continue
                     break
+
+        raise RuntimeError(f"All Gemini models failed: {last_exc}")
+
+    async def generate_stream(
+        self,
+        *,
+        system_prompt: str,
+        history: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_results: list[dict[str, Any]] | None = None,
+        focus: dict[str, Any] | None = None,
+        language: str = "en",
+    ) -> AsyncIterator[str | LLMResponse]:
+        """Stream Gemini text tokens; yields str deltas followed by final LLMResponse."""
+        stream_fn = getattr(self._client.aio.models, "generate_content_stream", None)
+        if stream_fn is None:
+            resp = await self.generate(
+                system_prompt=system_prompt,
+                history=history,
+                tools=tools,
+                tool_results=tool_results,
+                focus=focus,
+                language=language,
+            )
+            if resp.text:
+                yield resp.text
+            yield resp
+            return
+
+        contents = self._build_contents(history, tool_results, focus)
+        gemini_tools = self._build_tools(tools)
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            tools=gemini_tools or None,
+            thinking_config=types.ThinkingConfig(thinking_budget=1024),
+        )
+
+        last_exc: Exception | None = None
+        for model_name in [self.model, *self.fallback_models]:
+            try:
+                stream = await asyncio.wait_for(
+                    stream_fn(model=model_name, contents=contents, config=config),
+                    timeout=self.timeout_s,
+                )
+                full_parts: list[str] = []
+                tool_calls: list[ToolCallRequest] = []
+                raw_content: Any = None
+                in_tok: int | None = None
+                out_tok: int | None = None
+                fin_reason: str | None = None
+
+                async for chunk in stream:
+                    usage = getattr(chunk, "usage_metadata", None)
+                    if usage is not None:
+                        pt = getattr(usage, "prompt_token_count", None)
+                        ct = getattr(usage, "candidates_token_count", None)
+                        if pt is not None:
+                            in_tok = int(pt)
+                        if ct is not None:
+                            out_tok = int(ct)
+                    cands = getattr(chunk, "candidates", None) or []
+                    if cands:
+                        fr = getattr(cands[0], "finish_reason", None)
+                        if fr is not None:
+                            fin_reason = str(fr)
+                        if raw_content is None:
+                            raw_content = getattr(cands[0], "content", None)
+                    fcs = getattr(chunk, "function_calls", None) or []
+                    if fcs:
+                        for fc in fcs:
+                            tool_calls.append(ToolCallRequest(name=fc.name, arguments=dict(fc.args or {})))
+                        continue
+                    delta = getattr(chunk, "text", None) or ""
+                    if delta and not tool_calls:
+                        full_parts.append(delta)
+                        yield delta
+
+                if tool_calls:
+                    yield LLMResponse(
+                        text="",
+                        tool_calls=tool_calls,
+                        intent=_infer_intent_from_tools(tool_calls),
+                        raw_content=raw_content,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        finish_reason=fin_reason,
+                    )
+                    return
+
+                text = "".join(full_parts).strip()
+                if not text:
+                    text = _lang_reply(
+                        language,
+                        "Could you please repeat that?",
+                        "क्या आप कृपया इसे दोहरा सकते हैं?",
+                        "Kya aap kripya yeh dobara bol sakte hain?",
+                    )
+                yield LLMResponse(
+                    text=text,
+                    intent="GENERAL_INFO",
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    finish_reason=fin_reason,
+                )
+                return
+            except Exception as exc:  # noqa: BLE001 - fallback to next model
+                last_exc = exc
+                continue
 
         raise RuntimeError(f"All Gemini models failed: {last_exc}")
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -71,6 +72,8 @@ class TurnOutput:
     tool_events: list[dict[str, Any]] = field(default_factory=list)
     handoff: dict[str, Any] | None = None
     guard_blocked: bool = False
+    llm_ttft_ms: float = 0.0
+    streamed_sentences: int = 0
 
 
 class Orchestrator:
@@ -102,6 +105,7 @@ class Orchestrator:
         language: str | None = None,
         confidence: float = 1.0,
         correlation_id: str | None = None,
+        on_sentence: Callable[[str], Awaitable[None]] | None = None,
     ) -> TurnOutput:
         corr_id = correlation_id or str(uuid.uuid4())
         tracer = get_tracer("app.agent.orchestrator")
@@ -135,6 +139,7 @@ class Orchestrator:
                 orch_span=orch_span,
                 tracer=tracer,
                 metrics=metrics,
+                on_sentence=on_sentence,
             )
 
     async def _handle_turn_inner(
@@ -148,6 +153,7 @@ class Orchestrator:
         orch_span: Any,
         tracer: Any,
         metrics: Any,
+        on_sentence: Callable[[str], Awaitable[None]] | None = None,
     ) -> TurnOutput:
         low_input = user_text.lower()
         requested_lang: str | None = None
@@ -239,6 +245,8 @@ class Orchestrator:
         tool_events: list[dict[str, Any]] = []
         handoff_data: dict[str, Any] | None = None
         write_executed = False
+        llm_ttft_ms = 0.0
+        streamed_sentences = 0
 
         # Confirmation branch
         if session.workflow_state == WorkflowState.AWAITING_CONFIRMATION and ctx.pending is not None:
@@ -330,14 +338,54 @@ class Orchestrator:
                         llm_span.set_attribute("llm.operation", "generate")
                         llm_span.set_attribute("llm.step", _step)
                         try:
-                            llm_resp = await self.llm.generate(
+                            llm_resp = None
+                            sentence_buf = ""
+                            first_token_recorded = False
+                            async for item in self.llm.generate_stream(
                                 system_prompt=sys_prompt,
                                 history=ctx.history,
                                 tools=decls,
                                 tool_results=tool_results or None,
                                 focus=ctx.focus,
                                 language=lang,
-                            )
+                            ):
+                                if not first_token_recorded:
+                                    step_ttft = round((time.perf_counter() - llm_t0) * 1000.0, 2)
+                                    if llm_ttft_ms == 0.0:
+                                        llm_ttft_ms = step_ttft
+                                    llm_span.set_attribute("llm.ttft_ms", step_ttft)
+                                    first_token_recorded = True
+                                if isinstance(item, str):
+                                    if on_sentence is not None:
+                                        sentence_buf += item
+                                        parts = re.split(r"(?<=[.!?।])\s+", sentence_buf)
+                                        if len(parts) > 1:
+                                            for complete in parts[:-1]:
+                                                cand = complete.strip()
+                                                if not cand:
+                                                    continue
+                                                s_guard = output_guard(
+                                                    cand,
+                                                    write_executed_this_turn=write_executed,
+                                                    language=lang,
+                                                )
+                                                if not s_guard.blocked:
+                                                    await on_sentence(s_guard.text)
+                                                    streamed_sentences += 1
+                                            sentence_buf = parts[-1]
+                                else:
+                                    llm_resp = item
+                            if llm_resp is None:
+                                raise RuntimeError("LLM stream ended without final LLMResponse")
+                            if on_sentence is not None and not llm_resp.tool_calls and sentence_buf.strip():
+                                s_guard = output_guard(
+                                    sentence_buf.strip(),
+                                    write_executed_this_turn=write_executed,
+                                    language=lang,
+                                )
+                                if not s_guard.blocked:
+                                    await on_sentence(s_guard.text)
+                                    streamed_sentences += 1
                             model_calls += 1
                             in_tok = getattr(llm_resp, "input_tokens", None)
                             out_tok = getattr(llm_resp, "output_tokens", None)
@@ -550,4 +598,6 @@ class Orchestrator:
             tool_events=tool_events,
             handoff=handoff_data,
             guard_blocked=guard.blocked,
+            llm_ttft_ms=llm_ttft_ms,
+            streamed_sentences=streamed_sentences,
         )
